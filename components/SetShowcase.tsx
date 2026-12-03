@@ -251,13 +251,34 @@ export function KeyCards({ notes, cards, showValues }: { notes: KeyCardNote[]; c
 
 // ── Value over time ──────────────────────────────────────────────────────
 
+// Y axis: $250 steps, starting $2,000 below the current value. If the history
+// dips lower than that, the floor drops to fit it and the step widens (still a
+// multiple of $250) so the labels never crowd.
+const AXIS_STEP = 250;
+const AXIS_SPAN_BELOW = 2000;
+const MAX_TICKS = 10;
+
+export function valueAxis(values: number[], current: number): { domain: [number, number]; ticks: number[] } {
+  const lo = Math.min(current - AXIS_SPAN_BELOW, ...values);
+  const hi = Math.max(current, ...values);
+  let step = AXIS_STEP;
+  const span = () => Math.ceil(hi / step) * step - Math.max(0, Math.floor(lo / step) * step);
+  while (span() / step > MAX_TICKS) step += AXIS_STEP;
+  const min = Math.max(0, Math.floor(lo / step) * step);
+  const max = Math.max(min + step, Math.ceil(hi / step) * step);
+  const ticks: number[] = [];
+  for (let t = min; t <= max; t += step) ticks.push(t);
+  return { domain: [min, max], ticks };
+}
+
 export function SetValueChart({ points }: { points: TimelinePoint[] }) {
   if (points.length < 2) return null;
   const first = points[0].value;
   const last = points[points.length - 1].value;
   const delta = last - first;
   const pct = first > 0 ? (delta / first) * 100 : null;
-  const fmtShort = (n: number) => n >= 1000 ? `$${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K` : `$${Math.round(n)}`;
+  const { domain, ticks } = valueAxis(points.map(p => p.value), last);
+  const fmtTick = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
   const fmtMonth = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
   return (
     <section className="panel-bordered" style={{ padding: '16px 18px 8px', marginBottom: 20, background: 'var(--cream)' }}>
@@ -272,7 +293,7 @@ export function SetValueChart({ points }: { points: TimelinePoint[] }) {
           <LineChart data={points} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
             <CartesianGrid stroke={RULE} strokeOpacity={0.35} vertical={false} />
             <XAxis dataKey="date" tickFormatter={fmtMonth} tick={{ fontSize: 11, fill: INK_MUTE }} axisLine={false} tickLine={false} minTickGap={24} />
-            <YAxis tickFormatter={fmtShort} tick={{ fontSize: 11, fill: INK_MUTE }} axisLine={false} tickLine={false} width={52} domain={['auto', 'auto']} />
+            <YAxis tickFormatter={fmtTick} tick={{ fontSize: 11, fill: INK_MUTE }} axisLine={false} tickLine={false} width={64} domain={domain} ticks={ticks} interval={0} />
             <Tooltip
               formatter={(v: number) => [fmtMoney(v), 'Set value']}
               labelFormatter={(d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
@@ -288,8 +309,8 @@ export function SetValueChart({ points }: { points: TimelinePoint[] }) {
 
 // ── Top cards ────────────────────────────────────────────────────────────
 
-export function TopCards({ cards, title = 'Top 16 Cards by Value', onValueClick }: {
-  cards: ShowcaseCard[]; title?: string; onValueClick?: (c: ShowcaseCard) => void;
+export function TopCards({ cards, title = 'Top 16 Cards by Value', onValueClick, valueClickTitle = 'Update value' }: {
+  cards: ShowcaseCard[]; title?: string; onValueClick?: (c: ShowcaseCard) => void; valueClickTitle?: string;
 }) {
   const lb = useLightbox(cards);
   if (cards.length === 0) return null;
@@ -314,7 +335,7 @@ export function TopCards({ cards, title = 'Top 16 Cards by Value', onValueClick 
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
               {onValueClick ? (
-                <button type="button" onClick={() => onValueClick(c)} title="Update value"
+                <button type="button" onClick={() => onValueClick(c)} title={valueClickTitle}
                   style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--orange)', fontFamily: 'var(--font-display)', fontSize: 18, textDecoration: 'underline', textDecorationThickness: 1, textUnderlineOffset: 2 }}>
                   {c.value !== null ? fmtMoney(c.value) : '—'}
                 </button>
