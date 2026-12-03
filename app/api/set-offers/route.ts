@@ -10,7 +10,9 @@ import { NextRequest, NextResponse } from 'next/server'
 //           an offer under it is saved as 'auto_declined' (so the seller can
 //           still see it) and the buyer is told it was declined, never what
 //           the minimum is.
-//   GET   — set owner: ?slug=<slug> lists the offers on that set.
+//   GET   — set owner: ?slug=<slug> lists the offers on that set;
+//           ?new=1 lists offers still marked 'new' across all their sets.
+//   (Every offer also emails the seller when RESEND_API_KEY is set.)
 //   PATCH — set owner: { id, status } marks an offer accepted / declined / new.
 
 const MAX_OFFERS_PER_HOUR = 20
@@ -42,6 +44,55 @@ async function authed() {
 }
 
 const clip = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n)
+
+function escapeHtml(s: string) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+const fmtMoney = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n)
+
+// Email the seller about an offer. Best effort: never fails the buyer's submit.
+async function emailSeller(db: ReturnType<typeof admin>, sellerId: string, o: {
+  slug: string; setTitle: string; amount: number; name: string; contact: string; message: string; autoDeclined: boolean; minOffer: number | null
+}) {
+  const apiKey = process.env.RESEND_API_KEY
+  if (!apiKey) { console.warn('set-offers: RESEND_API_KEY not set, offer email skipped'); return }
+  const { data: u } = await db.auth.admin.getUserById(sellerId)
+  const to = u?.user?.email
+  if (!to) return
+  const site = 'https://sports-collective.com'
+  const link = `${site}/set/${encodeURIComponent(o.slug)}/view`
+  const title = o.setTitle || o.slug
+  const subject = o.autoDeclined
+    ? `Offer auto-declined: ${fmtMoney(o.amount)} on ${title}`
+    : `New offer: ${fmtMoney(o.amount)} on ${title}`
+  const note = o.autoDeclined
+    ? `<p style="font-size:13px;color:#7a5f8a;">This was under your minimum offer${o.minOffer != null ? ` of ${fmtMoney(o.minOffer)}` : ''}, so the buyer was told it was declined and invited to send a higher offer. You can still contact them.</p>`
+    : ''
+  const html = `
+    <div style="font-family:Georgia,serif;max-width:560px;margin:0 auto;color:#3d1f4a;">
+      <h2 style="margin:0 0 6px;">${o.autoDeclined ? 'Offer below your minimum' : 'You have a new offer'}</h2>
+      <div style="font-size:14px;color:#7a5f8a;margin-bottom:16px;">${escapeHtml(title)}</div>
+      <div style="font-size:30px;font-weight:700;color:#e36a2b;margin-bottom:16px;">${fmtMoney(o.amount)}</div>
+      <table style="font-size:14px;line-height:1.6;border-collapse:collapse;">
+        <tr><td style="padding:2px 14px 2px 0;color:#7a5f8a;">From</td><td>${escapeHtml(o.name)}</td></tr>
+        <tr><td style="padding:2px 14px 2px 0;color:#7a5f8a;">Contact</td><td>${escapeHtml(o.contact)}</td></tr>
+        ${o.message ? `<tr><td style="padding:2px 14px 2px 0;color:#7a5f8a;vertical-align:top;">Message</td><td style="white-space:pre-wrap;">${escapeHtml(o.message)}</td></tr>` : ''}
+      </table>
+      ${note}
+      <p style="margin-top:20px;"><a href="${link}" style="background:#3d1f4a;color:#f8ecd0;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:700;">See all offers on this set</a></p>
+    </div>`
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: 'Sports Collective <noreply@sports-collective.com>', to, subject, html }),
+    })
+    if (!res.ok) console.error('set-offers: offer email failed', res.status, await res.text().catch(() => ''))
+  } catch (e) {
+    console.error('set-offers: offer email failed', e)
+  }
+}
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({})) as Record<string, unknown>
@@ -99,6 +150,10 @@ export async function POST(req: NextRequest) {
   })
   if (error) return NextResponse.json({ error: 'Could not send your offer. Please try again.' }, { status: 500 })
 
+  await emailSeller(db, seller.user_id, {
+    slug, setTitle: set.title || '', amount, name, contact, message, autoDeclined, minOffer: min,
+  })
+
   if (autoDeclined) {
     return NextResponse.json({
       declined: true,
@@ -121,7 +176,21 @@ export async function GET(req: NextRequest) {
   const supabase = await authed()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const slug = new URL(req.url).searchParams.get('slug')
+  const params = new URL(req.url).searchParams
+  // ?new=1 — every offer still marked 'new', across all the owner's sets
+  // (the home page's "you have offers" alert).
+  if (params.get('new') === '1') {
+    const { data, error } = await supabase
+      .from('set_offers')
+      .select('id, set_slug, set_title, amount, buyer_name, created_at')
+      .eq('owner_user_id', user.id)
+      .eq('status', 'new')
+      .order('created_at', { ascending: false })
+      .limit(50)
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ offers: data || [] })
+  }
+  const slug = params.get('slug')
   if (!slug) return NextResponse.json({ error: 'Missing slug' }, { status: 400 })
   const { data, error } = await supabase
     .from('set_offers')

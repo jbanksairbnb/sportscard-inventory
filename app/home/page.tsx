@@ -1,5 +1,6 @@
 'use client';
 
+import NewOffersAlert from '@/components/NewOffersAlert';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
@@ -2205,6 +2206,7 @@ export default function HomePage() {
         },
       ]} />
       {showWantList && <WantListModal onClose={() => setShowWantList(false)} />}
+      <div style={{ padding: '0 16px' }}><NewOffersAlert /></div>
       {/* Single column: the right-hand rail is gone, so every section runs the
           full width of the page. See app/home/Saved/page.tsx for the rail. */}
       <div className="home-grid">
