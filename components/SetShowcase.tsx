@@ -138,16 +138,21 @@ function FactPanel({ title, children }: { title: string; children: React.ReactNo
   );
 }
 
-export function SetFacts({ completion, condition, asOf, fromComps }: {
+export function SetFacts({ completion, condition, asOf, fromComps, show = {} }: {
   completion: Completion; condition: ConditionSummary; asOf: string | null; fromComps: boolean;
+  show?: { completion?: boolean; condition?: boolean; aboutValues?: boolean };
 }) {
   const [showAllMissing, setShowAllMissing] = useState(false);
   const missingShown = showAllMissing ? completion.missing : completion.missing.slice(0, 40);
   const ownedTotal = condition.graded + condition.raw + condition.ungraded;
   const maxBucket = Math.max(1, ...condition.buckets.map(b => b.count));
+  const showCompletion = show.completion !== false;
+  const showCondition = show.condition !== false;
+  const showAbout = show.aboutValues !== false;
+  if (!showCompletion && !showCondition && !showAbout) return null;
   return (
     <section style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 20 }}>
-      <FactPanel title="Set completion">
+      {showCompletion && <FactPanel title="Set completion">
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
           <span className="display" style={{ fontSize: 24, color: 'var(--plum)' }}>{completion.owned} / {completion.total}</span>
           <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: 'var(--teal)' }}>{completion.pct.toFixed(1)}% complete</span>
@@ -169,9 +174,9 @@ export function SetFacts({ completion, condition, asOf, fromComps }: {
             )}
           </div>
         )}
-      </FactPanel>
+      </FactPanel>}
 
-      <FactPanel title="Condition">
+      {showCondition && <FactPanel title="Condition">
         <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-soft)', marginBottom: 8, fontWeight: 600 }}>
           {condition.graded > 0 && <><strong style={{ color: 'var(--plum)' }}>{condition.graded}</strong> graded{condition.byCompany.length > 0 && ` (${condition.byCompany.map(c => `${c.count} ${c.label}`).join(', ')})`} · </>}
           <strong style={{ color: 'var(--plum)' }}>{condition.raw}</strong> raw
@@ -195,9 +200,9 @@ export function SetFacts({ completion, condition, asOf, fromComps }: {
             )}
           </div>
         )}
-      </FactPanel>
+      </FactPanel>}
 
-      <FactPanel title="About the values">
+      {showAbout && <FactPanel title="About the values">
         <div className="display" style={{ fontSize: 16, color: 'var(--plum)', marginBottom: 4 }}>
           {asOf ? `Values as of ${fmtDate(asOf)}` : 'Values not yet tracked'}
         </div>
@@ -207,7 +212,7 @@ export function SetFacts({ completion, condition, asOf, fromComps }: {
             : 'Card values are the seller’s market estimates for each card in its condition.'}
           {' '}Movement compares each card’s latest value with its previous one.
         </p>
-      </FactPanel>
+      </FactPanel>}
     </section>
   );
 }
