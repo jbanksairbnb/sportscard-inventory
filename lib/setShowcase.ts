@@ -24,10 +24,30 @@ export type ShowcaseSettings = {
   condition_notes: string | null;
   sale_terms: string | null;
   title_image: string | null;   // small image beside the title on the public page
+  hidden_sections: ShowcaseSectionId[]; // public-page sections the owner switched off
 };
 
+// Sections of the public page the owner can switch on or off, in page order.
+export const SHOWCASE_SECTIONS = [
+  { id: 'banner', label: 'Set banner' },
+  { id: 'description', label: 'About this set & condition notes' },
+  { id: 'value_movement', label: 'Set value movement (gainers & decliners)' },
+  { id: 'completion', label: 'Set completion' },
+  { id: 'condition', label: 'Condition breakdown' },
+  { id: 'about_values', label: 'About the values' },
+  { id: 'top_cards', label: 'Top 16 cards by value' },
+  { id: 'key_cards', label: 'Key cards' },
+  { id: 'value_chart', label: 'Set value over time chart' },
+  { id: 'checklist', label: 'Complete checklist' },
+  { id: 'sale_terms', label: 'Shipping & payment' },
+] as const;
+
+export type ShowcaseSectionId = typeof SHOWCASE_SECTIONS[number]['id'];
+
+const SECTION_IDS = new Set<string>(SHOWCASE_SECTIONS.map(s => s.id));
+
 export const SHOWCASE_COLUMNS =
-  'public_enabled, description, asking_price, accept_offers, min_offer, show_card_values, key_cards, condition_notes, sale_terms, title_image';
+  'public_enabled, description, asking_price, accept_offers, min_offer, show_card_values, key_cards, condition_notes, sale_terms, title_image, hidden_sections';
 
 export function normalizeSettings(raw: Record<string, unknown> | null | undefined): ShowcaseSettings {
   const r = raw || {};
@@ -51,6 +71,9 @@ export function normalizeSettings(raw: Record<string, unknown> | null | undefine
     condition_notes: (r.condition_notes as string) || null,
     sale_terms: (r.sale_terms as string) || null,
     title_image: (r.title_image as string) || null,
+    hidden_sections: Array.isArray(r.hidden_sections)
+      ? (r.hidden_sections as unknown[]).map(String).filter((id): id is ShowcaseSectionId => SECTION_IDS.has(id))
+      : [],
   };
 }
 

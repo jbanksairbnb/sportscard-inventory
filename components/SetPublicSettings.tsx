@@ -8,7 +8,7 @@ import React, { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { uploadCardImageWithThumb } from '@/lib/upload-card-image';
 import Thumb from '@/components/Thumb';
-import { fmtMoney, type KeyCardNote, type ShowcaseSettings } from '@/lib/setShowcase';
+import { fmtMoney, SHOWCASE_SECTIONS, type KeyCardNote, type ShowcaseSettings } from '@/lib/setShowcase';
 
 function toNum(s: string): number | null {
   const t = s.replace(/[$,\s]/g, '');
@@ -73,6 +73,7 @@ export default function SetPublicSettings({ userId, slug, handle, settings, card
       condition_notes: next.condition_notes?.trim() || null,
       sale_terms: next.sale_terms?.trim() || null,
       title_image: next.title_image || null,
+      hidden_sections: next.hidden_sections,
     }).eq('user_id', userId).eq('slug', slug);
     setSaving(false);
     if (error) {
@@ -128,7 +129,7 @@ export default function SetPublicSettings({ userId, slug, handle, settings, card
           </>
         )}
         <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(o => !o)}>
-          {open ? 'Hide settings ▲' : 'Edit description & price ▼'}
+          {open ? 'Hide settings ▲' : 'Edit page, price & sections ▼'}
         </button>
       </div>
       {!handle && (
@@ -191,6 +192,25 @@ export default function SetPublicSettings({ userId, slug, handle, settings, card
             <input type="checkbox" checked={draft.show_card_values} onChange={e => setDraft(d => ({ ...d, show_card_values: e.target.checked }))} style={{ marginRight: 6 }} />
             Show each card&apos;s value in the full checklist and key cards (the set total, movers and top 16 always show values)
           </label>
+
+          <label className="input-label" style={label}>Sections on the public page</label>
+          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-mute)', margin: '2px 0 6px' }}>
+            Untick a section to hide it from buyers. The title, price and offer button always show.
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))', gap: '4px 14px' }}>
+            {SHOWCASE_SECTIONS.map(sec => (
+              <label key={sec.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--ink-soft)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={!draft.hidden_sections.includes(sec.id)}
+                  onChange={e => setDraft(d => ({
+                    ...d,
+                    hidden_sections: e.target.checked
+                      ? d.hidden_sections.filter(id => id !== sec.id)
+                      : [...d.hidden_sections, sec.id],
+                  }))} />
+                {sec.label}
+              </label>
+            ))}
+          </div>
 
           <label className="input-label" style={label}>Key cards</label>
           {draft.key_cards.map((k, i) => (

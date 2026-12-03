@@ -10,7 +10,7 @@ import { SetDescription, SetFacts, KeyCards, SetValueChart, TopCards, SetCardGri
 import Thumb from '@/components/Thumb';
 import {
   buildShowcaseCards, topCardsByValue, completionOf, conditionSummaryOf, valueTimeline, valuesProvenance, fmtMoney, fmtDate,
-  type ShowcaseCard,
+  type ShowcaseCard, type ShowcaseSectionId,
 } from '@/lib/setShowcase';
 import type { PublicShowcaseData } from './loadShowcase';
 
@@ -49,6 +49,7 @@ export default function PublicSetShowcase({ data }: { data: PublicShowcaseData }
   const closeComps = useCallback(() => setCompsCard(null), []);
 
   const askingPrice = settings.asking_price ?? listing?.askingPrice ?? null;
+  const shown = (id: ShowcaseSectionId) => !settings.hidden_sections.includes(id);
 
   async function downloadChecklist() {
     setPdfBusy(true);
@@ -143,19 +144,22 @@ export default function PublicSetShowcase({ data }: { data: PublicShowcaseData }
           )}
         </section>
 
-        <div style={{ marginBottom: 20 }}>
-          <SetHeaderBanner year={set.year} brand={set.brand} title={set.title} />
-        </div>
+        {shown('banner') && (
+          <div style={{ marginBottom: 20 }}>
+            <SetHeaderBanner year={set.year} brand={set.brand} title={set.title} />
+          </div>
+        )}
 
-        <SetDescription description={settings.description} conditionNotes={settings.condition_notes} />
-        <SetValueStats stats={stats} />
-        <SetFacts completion={completion} condition={condition} asOf={prov.asOf} fromComps={prov.fromComps} />
-        <TopCards cards={top} onValueClick={setCompsCard} valueClickTitle="See the sold comps behind this price" />
-        <KeyCards notes={settings.key_cards} cards={cards} showValues={settings.show_card_values} />
-        <SetValueChart points={timeline} />
-        <SetCardGrid cards={cards} showValues={settings.show_card_values} />
+        {shown('description') && <SetDescription description={settings.description} conditionNotes={settings.condition_notes} />}
+        {shown('value_movement') && <SetValueStats stats={stats} />}
+        <SetFacts completion={completion} condition={condition} asOf={prov.asOf} fromComps={prov.fromComps}
+          show={{ completion: shown('completion'), condition: shown('condition'), aboutValues: shown('about_values') }} />
+        {shown('top_cards') && <TopCards cards={top} onValueClick={setCompsCard} valueClickTitle="See the sold comps behind this price" />}
+        {shown('key_cards') && <KeyCards notes={settings.key_cards} cards={cards} showValues={settings.show_card_values} />}
+        {shown('value_chart') && <SetValueChart points={timeline} />}
+        {shown('checklist') && <SetCardGrid cards={cards} showValues={settings.show_card_values} />}
 
-        {settings.sale_terms && (
+        {shown('sale_terms') && settings.sale_terms && (
           <section className="panel-bordered" style={{ padding: '16px 20px', marginTop: 28, background: 'var(--paper)' }}>
             <div className="eyebrow" style={{ fontSize: 10, color: 'var(--orange)', marginBottom: 6 }}>Shipping &amp; payment</div>
             <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--ink-soft)', whiteSpace: 'pre-wrap' }}>{settings.sale_terms}</p>
