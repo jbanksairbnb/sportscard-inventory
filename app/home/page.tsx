@@ -529,6 +529,10 @@ function WantListModal({ onClose }: { onClose: () => void }) {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [saveState, setSaveState] = useState<Record<string, 'saving' | 'saved'>>({});
+  // View-only selection: everything starts included; these hold what the
+  // user has switched off. Never persisted — resets each time the modal opens.
+  const [excludedSets, setExcludedSets] = useState<Set<string>>(() => new Set());
+  const [excludedCards, setExcludedCards] = useState<Set<string>>(() => new Set());
   const setsRef = useRef<EditableSet[]>([]);
   const saveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   useEffect(() => { setsRef.current = sets; }, [sets]);
@@ -609,11 +613,12 @@ function WantListModal({ onClose }: { onClose: () => void }) {
     scheduleSave(slug);
   }
 
-  // Derive the grouped, filtered want list from current set state.
-  const groups = useMemo(() => {
+  // Every unowned card matching the search, per set (before set exclusion).
+  const matched = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const byGroup = new Map<string, { year: number; brand: string; cards: WantRowView[] }>();
+    const out: Array<{ set: EditableSet; cards: WantRowView[] }> = [];
     for (const s of sets) {
+      const cards: WantRowView[] = [];
       for (const row of s.rows) {
         if (String(row['Owned'] || '') === 'Yes') continue;
         const player = String(row['Player'] || row['Description'] || '');
@@ -623,20 +628,54 @@ function WantListModal({ onClose }: { onClose: () => void }) {
           const hay = `${s.year} ${s.brand} ${cardNumber} ${player}`.toLowerCase();
           if (!hay.includes(q)) continue;
         }
-        const key = wlGroupKey(s.year, s.brand);
-        let g = byGroup.get(key);
-        if (!g) { g = { year: s.year, brand: s.brand, cards: [] }; byGroup.set(key, g); }
-        g.cards.push({ slug: s.slug, rowId: String(row['_id']), setTitle: s.title, cardNumber, player, row, def: s.defaultTarget });
+        cards.push({ slug: s.slug, rowId: String(row['_id']), setTitle: s.title, cardNumber, player, row, def: s.defaultTarget });
       }
+      if (cards.length) out.push({ set: s, cards });
+    }
+    out.sort((a, b) => (a.set.year - b.set.year) || a.set.brand.localeCompare(b.set.brand) || a.set.title.localeCompare(b.set.title));
+    return out;
+  }, [sets, search]);
+
+  // Derive the grouped want list from the matched cards of included sets.
+  const groups = useMemo(() => {
+    const byGroup = new Map<string, { year: number; brand: string; cards: WantRowView[] }>();
+    for (const { set: s, cards } of matched) {
+      if (excludedSets.has(s.slug)) continue;
+      const key = wlGroupKey(s.year, s.brand);
+      let g = byGroup.get(key);
+      if (!g) { g = { year: s.year, brand: s.brand, cards: [] }; byGroup.set(key, g); }
+      g.cards.push(...cards);
     }
     const arr = Array.from(byGroup.values());
     arr.sort((a, b) => (a.year - b.year) || a.brand.localeCompare(b.brand));
     const cardNum = (c: WantRowView) => { const n = Number(c.cardNumber); return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY; };
     for (const g of arr) g.cards.sort((a, b) => (cardNum(a) - cardNum(b)) || a.player.localeCompare(b.player));
     return arr;
-  }, [sets, search]);
+  }, [matched, excludedSets]);
 
+  const cardKey = (c: WantRowView) => `${c.slug}:${c.rowId}`;
   const totalCards = groups.reduce((n, g) => n + g.cards.length, 0);
+  const selectedCards = groups.reduce((n, g) => n + g.cards.filter(c => !excludedCards.has(cardKey(c))).length, 0);
+
+  function toggleSet(slug: string) {
+    setExcludedSets(prev => { const n = new Set(prev); if (n.has(slug)) n.delete(slug); else n.add(slug); return n; });
+  }
+  function setAllSets(include: boolean) {
+    setExcludedSets(include ? new Set() : new Set(matched.map(m => m.set.slug)));
+  }
+  function toggleCard(c: WantRowView) {
+    const k = cardKey(c);
+    setExcludedCards(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  }
+  // Partially or fully off → turn the whole group on; fully on → turn it off.
+  function toggleGroup(cards: WantRowView[]) {
+    const allOn = cards.every(c => !excludedCards.has(cardKey(c)));
+    setExcludedCards(prev => {
+      const n = new Set(prev);
+      for (const c of cards) { if (allOn) n.add(cardKey(c)); else n.delete(cardKey(c)); }
+      return n;
+    });
+  }
 
   return (
     <div
@@ -658,7 +697,7 @@ function WantListModal({ onClose }: { onClose: () => void }) {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 6 }}>
           <div className="display" style={{ fontSize: 26, color: 'var(--plum)', flex: 1 }}>Want List</div>
-          <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)', fontWeight: 700 }}>{totalCards} cards</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)', fontWeight: 700 }}>{selectedCards === totalCards ? `${totalCards} cards` : `${selectedCards} of ${totalCards} cards`}</span>
           <button type="button" className="btn btn-sm btn-outline" onClick={onClose}>✕ Close</button>
         </div>
         <p style={{ margin: '0 0 16px', fontSize: 12, color: 'var(--ink-mute)' }}>
@@ -682,6 +721,27 @@ function WantListModal({ onClose }: { onClose: () => void }) {
             }}
           />
         </div>
+        {!loading && matched.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 20 }}>
+            <span className="eyebrow" style={{ fontSize: 10, color: 'var(--ink-mute)' }}>Sets:</span>
+            {matched.map(({ set: s, cards }) => {
+              const on = !excludedSets.has(s.slug);
+              return (
+                <label key={s.slug} style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+                  padding: '4px 10px', borderRadius: 100, fontSize: 12,
+                  border: '1.5px solid var(--plum)', color: 'var(--plum)',
+                  background: on ? 'var(--paper)' : 'transparent', opacity: on ? 1 : 0.55,
+                }}>
+                  <input type="checkbox" checked={on} onChange={() => toggleSet(s.slug)} />
+                  {s.title} <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)' }}>({cards.length})</span>
+                </label>
+              );
+            })}
+            <button type="button" className="btn btn-sm btn-outline" onClick={() => setAllSets(true)}>All</button>
+            <button type="button" className="btn btn-sm btn-outline" onClick={() => setAllSets(false)}>None</button>
+          </div>
+        )}
         {loading ? (
           <div style={{ textAlign: 'center', padding: 40, color: 'var(--ink-mute)' }} className="eyebrow">Loading…</div>
         ) : totalCards === 0 ? (
@@ -692,11 +752,21 @@ function WantListModal({ onClose }: { onClose: () => void }) {
               const dirtySlugs = new Set(g.cards.map(c => c.slug));
               const anySaving = Array.from(dirtySlugs).some(sl => saveState[sl] === 'saving');
               const anySaved = !anySaving && Array.from(dirtySlugs).some(sl => saveState[sl] === 'saved');
+              const groupSelected = g.cards.filter(c => !excludedCards.has(cardKey(c))).length;
               return (
               <div key={wlGroupKey(g.year, g.brand)}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 10 }}>
+                  <input
+                    type="checkbox"
+                    title="Select / deselect every card in this group"
+                    checked={groupSelected === g.cards.length}
+                    ref={el => { if (el) el.indeterminate = groupSelected > 0 && groupSelected < g.cards.length; }}
+                    onChange={() => toggleGroup(g.cards)}
+                  />
                   <div className="display" style={{ fontSize: 18, color: 'var(--plum)' }}>{g.year || '—'} {g.brand || ''}</div>
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)', fontWeight: 700 }}>{g.cards.length} needed</span>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)', fontWeight: 700 }}>
+                    {groupSelected === g.cards.length ? `${g.cards.length} needed` : `${groupSelected} of ${g.cards.length} selected`}
+                  </span>
                   {anySaving && <span className="eyebrow" style={{ fontSize: 10, color: 'var(--orange)' }}>Saving…</span>}
                   {anySaved && <span className="eyebrow" style={{ fontSize: 10, color: 'var(--teal)' }}>✓ Saved</span>}
                 </div>
@@ -704,8 +774,8 @@ function WantListModal({ onClose }: { onClose: () => void }) {
                   <table style={{ minWidth: '100%', borderCollapse: 'collapse' }}>
                     <thead>
                       <tr style={{ background: 'var(--plum)' }}>
-                        {['Card #', 'Player', 'Set', 'Type', 'Cond. Low', 'Cond. High', 'Companies', 'Target $', 'Notes', ''].map((h) => (
-                          <th key={h} style={{
+                        {['', 'Card #', 'Player', 'Set', 'Type', 'Cond. Low', 'Cond. High', 'Companies', 'Target $', 'Notes', ''].map((h, hi) => (
+                          <th key={hi} style={{
                             padding: '9px 10px', textAlign: 'left',
                             fontFamily: 'var(--font-body)', fontSize: 9.5, fontWeight: 700,
                             letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--mustard)',
@@ -720,6 +790,8 @@ function WantListModal({ onClose }: { onClose: () => void }) {
                           key={`${c.slug}:${c.rowId}`}
                           card={c}
                           zebra={i % 2 === 0}
+                          selected={!excludedCards.has(cardKey(c))}
+                          onToggle={() => toggleCard(c)}
                           onPatch={(patch) => patchRow(c.slug, c.rowId, patch)}
                           onBought={() => markBought(c.slug, c.rowId)}
                         />
@@ -737,9 +809,11 @@ function WantListModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function WantRowEditor({ card, zebra, onPatch, onBought }: {
+function WantRowEditor({ card, zebra, selected, onToggle, onPatch, onBought }: {
   card: WantRowView;
   zebra: boolean;
+  selected: boolean;
+  onToggle: () => void;
   onPatch: (patch: Record<string, any>) => void;
   onBought: () => void;
 }) {
@@ -770,7 +844,10 @@ function WantRowEditor({ card, zebra, onPatch, onBought }: {
   }
 
   return (
-    <tr style={{ background: zebra ? 'var(--cream)' : 'var(--paper)' }}>
+    <tr style={{ background: zebra ? 'var(--cream)' : 'var(--paper)', opacity: selected ? 1 : 0.4 }}>
+      <td style={{ ...cellTd, width: 28 }}>
+        <input type="checkbox" checked={selected} onChange={onToggle} title={selected ? 'Deselect this card' : 'Select this card'} />
+      </td>
       <td className="mono" style={{ ...cellTd, fontSize: 12, fontWeight: 700, color: 'var(--plum)', whiteSpace: 'nowrap' }}>{card.cardNumber ? `#${card.cardNumber}` : '—'}</td>
       <td className="display" style={{ ...cellTd, fontSize: 13, color: 'var(--plum)' }}>{card.player || '—'}</td>
       <td className="eyebrow" style={{ ...cellTd, fontSize: 9.5, color: 'var(--orange)', maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={card.setTitle}>{card.setTitle}</td>
