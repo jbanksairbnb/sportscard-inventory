@@ -122,6 +122,11 @@ export default function PublicSetShowcase({ data }: { data: PublicShowcaseData }
                   )}
                 </div>
               )}
+              {setValue > 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--ink-mute)', marginTop: 6 }}>
+                  Pricing based on individual card values determined by recent auction sales
+                </div>
+              )}
             </div>
           </div>
 
