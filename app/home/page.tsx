@@ -14,6 +14,7 @@ import { RAW_GRADES as SHARED_RAW_GRADES } from '@/lib/listingTitle';
 import SCLogo from '@/components/SCLogo';
 import CartIcon from '@/components/CartIcon';
 import EbayHitsFeed from '@/components/EbayHitsFeed';
+import { computeSetTotals } from '@/lib/setTotals';
 
 function SearchIcon({ size = 16 }: { size?: number }) {
   return (
@@ -578,9 +579,7 @@ function WantListModal({ onClose }: { onClose: () => void }) {
     const total = rows.length;
     const ownedCount = rows.filter(r => String(r['Owned'] || '') === 'Yes').length;
     const ownedPct = total ? (ownedCount / total) * 100 : 0;
-    const toNum = (v: unknown) => { const n = Number(String(v ?? '').replace(/[$,]/g, '').trim()); return Number.isFinite(n) ? n : 0; };
-    const totalCost = rows.reduce((a, r) => a + toNum(r['Cost']), 0);
-    const totalValue = rows.reduce((a, r) => a + toNum(r['Value']), 0);
+    const { totalCost, totalValue } = computeSetTotals(rows);
     const supabase = createClient();
     await supabase.from('sets').update({
       rows, row_count: total, owned_count: ownedCount, owned_pct: ownedPct,

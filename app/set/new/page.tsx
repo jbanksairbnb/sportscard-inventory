@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client';
 import SCLogo from '@/components/SCLogo';
 import { BRANDS as BRAND_NAMES } from '@/lib/brands';
 import { RAW_GRADES as SHARED_RAW_GRADES } from '@/lib/listingTitle';
+import { computeSetTotals } from '@/lib/setTotals';
 
 // CSV schema for uploads. 'Notes' and 'Tag #' are seller-bookkeeping
 // fields — both optional (kept out of REQUIRED_HEADERS so old backups
@@ -67,16 +68,8 @@ function computeOwnedStats(rows: any[]) {
   const owned = rows?.filter((r) => String(r?.['Owned'] || '') === 'Yes').length || 0;
   return { ownedCount: owned, ownedPct: total ? (owned / total) * 100 : 0 };
 }
-function toNumber(v: unknown): number {
-  if (typeof v === 'number') return isFinite(v) ? v : 0;
-  if (typeof v === 'string') { const n = Number(v.replace(/[$,]/g, '').trim()); return isFinite(n) ? n : 0; }
-  return 0;
-}
-function computeFinancials(rows: any[]) {
-  const totalCost = rows?.reduce((acc: number, r: any) => acc + toNumber(r?.['Cost']), 0) || 0;
-  const totalValue = rows?.reduce((acc: number, r: any) => acc + toNumber(r?.['Value']), 0) || 0;
-  return { totalCost, totalValue, gainLoss: totalValue - totalCost };
-}
+// Owned cards only — see lib/setTotals.ts.
+const computeFinancials = (rows: any[]) => computeSetTotals(rows);
 
 type Mode = 'library' | 'upload';
 type UploadSource = 'standard' | 'psa' | null;

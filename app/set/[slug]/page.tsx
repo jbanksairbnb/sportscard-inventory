@@ -29,6 +29,7 @@ import { BidderSuggestionsPanel, computeBidderSuggestions, type BidderRow, type 
 import { loadBidderActivity } from '@/lib/bidderActivity';
 import { cropScanPadding } from "@/lib/scanAutoCrop";
 import CopyListingLink from "@/components/CopyListingLink";
+import { computeSetTotals } from "@/lib/setTotals";
 
 /* =====================  Constants  ===================== */
 // Notes is a free-form per-row text field shown beneath the player name in
@@ -107,11 +108,8 @@ function toNumber(v: unknown): number {
   if (typeof v === "string") { const n = Number(v.replace(/[$,]/g, "").trim()); return isFinite(n) ? n : 0; }
   return 0;
 }
-function computeFinancials(rows: any[]) {
-  const totalCost = rows?.reduce((acc: number, r: any) => acc + toNumber(r?.["Cost"]), 0) || 0;
-  const totalValue = rows?.reduce((acc: number, r: any) => acc + toNumber(r?.["Value"]), 0) || 0;
-  return { totalCost, totalValue, gainLoss: totalValue - totalCost };
-}
+// Owned cards only — see lib/setTotals.ts.
+const computeFinancials = (rows: any[]) => computeSetTotals(rows);
 function migrateRows(rows: Array<Record<string, any>>) {
   return rows.map((r) => {
     let next = r;
