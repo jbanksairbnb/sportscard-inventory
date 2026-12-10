@@ -120,3 +120,48 @@ BEGIN
 END $$;
 
 SELECT 'all hof_merge_rows tests passed' AS result;
+
+-- Round trip on throwaway copies of the owner's 1958 sets: dry run changes
+-- nothing, apply merges + deletes the HOF copy, a second apply is skipped,
+-- restore puts both back exactly, then the copies are removed.
+DO $$
+DECLARE
+  owner uuid := '26ecfa33-f114-44d2-a93e-c1d5f96cd944';
+  rep jsonb; pre_b jsonb; pre_h jsonb; post jsonb; st record;
+BEGIN
+  INSERT INTO public.sets SELECT (jsonb_populate_record(NULL::public.sets,
+    to_jsonb(s) || jsonb_build_object('id', gen_random_uuid(), 'slug', 'zz-hoftest-base', 'share_token', NULL, 'public_enabled', false))).*
+    FROM public.sets s WHERE s.user_id = owner AND s.slug = '1958-topps-base-set';
+  INSERT INTO public.sets SELECT (jsonb_populate_record(NULL::public.sets,
+    to_jsonb(s) || jsonb_build_object('id', gen_random_uuid(), 'slug', 'zz-hoftest-hof', 'share_token', NULL, 'public_enabled', false))).*
+    FROM public.sets s WHERE s.user_id = owner AND s.slug = '1958-topps-graded-hall-of-famers';
+  SELECT to_jsonb(s) INTO pre_b FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-base';
+  SELECT to_jsonb(s) INTO pre_h FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-hof';
+
+  rep := public.hof_merge_apply(owner, 'zz-hoftest-hof', 'zz-hoftest-base', 'zz-test', true);
+  IF (rep->'cases'->>'hof_only')::int <> 29 OR (rep->'cases'->>'base_only')::int <> 16 THEN RAISE EXCEPTION 'dry run cases %', rep->'cases'; END IF;
+  IF (SELECT to_jsonb(s) FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-base') <> pre_b
+     OR NOT EXISTS (SELECT 1 FROM public.sets WHERE user_id = owner AND slug = 'zz-hoftest-hof')
+     OR EXISTS (SELECT 1 FROM public.set_merge_backups WHERE batch = 'zz-test')
+  THEN RAISE EXCEPTION 'dry run wrote something'; END IF;
+
+  rep := public.hof_merge_apply(owner, 'zz-hoftest-hof', 'zz-hoftest-base', 'zz-test', false);
+  IF EXISTS (SELECT 1 FROM public.sets WHERE user_id = owner AND slug = 'zz-hoftest-hof') THEN RAISE EXCEPTION 'hof copy not deleted'; END IF;
+  SELECT rows INTO post FROM public.sets WHERE user_id = owner AND slug = 'zz-hoftest-base';
+  SELECT * INTO st FROM public.hof_slot_stats(post);
+  IF (SELECT row_count FROM public.sets WHERE user_id = owner AND slug = 'zz-hoftest-base') <> st.row_count
+     OR st.row_count <> (SELECT count(DISTINCT lower(btrim(v->>'Card #'))) FROM jsonb_array_elements(post) v WHERE coalesce(v->>'Extra Copy','') <> 'Yes')
+  THEN RAISE EXCEPTION 'row_count %', st; END IF;
+  IF (SELECT count(*) FROM public.set_merge_backups WHERE batch = 'zz-test') <> 2 THEN RAISE EXCEPTION 'backups'; END IF;
+  IF public.hof_merge_apply(owner, 'zz-hoftest-hof', 'zz-hoftest-base', 'zz-test2', false) <> '{"skipped":"hof set not found"}'::jsonb
+  THEN RAISE EXCEPTION 'second apply not skipped'; END IF;
+
+  PERFORM public.hof_merge_restore('zz-test');
+  IF (SELECT to_jsonb(s) FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-base') <> pre_b THEN RAISE EXCEPTION 'base not restored'; END IF;
+  IF (SELECT to_jsonb(s) FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-hof') <> pre_h THEN RAISE EXCEPTION 'hof not restored'; END IF;
+
+  DELETE FROM public.sets WHERE user_id = owner AND slug IN ('zz-hoftest-base', 'zz-hoftest-hof');
+  DELETE FROM public.set_merge_backups WHERE batch LIKE 'zz-test%';
+END $$;
+
+SELECT 'hof_merge_apply round trip passed' AS result;
