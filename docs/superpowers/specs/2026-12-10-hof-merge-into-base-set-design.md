@@ -129,8 +129,8 @@ So restating needs no separate step: once rows are merged and
 `card_value_history.set_slug` is re-pointed to the base slug, the next visit
 rebuilds Sep–Dec against the merged sets. Expected effect: the 19 slabs entered
 twice drop out (≈ $2,380 value, ≈ $1,380 cost); the ~318 raw-plus-slab pairs
-are real cards and stay. The dry-run report shows before/after totals per
-month.
+are real cards and stay. The dry-run report shows before/after current totals per year;
+past months move by the same removed cards when next rebuilt.
 
 Any `month_end` snapshot (written by the monthly cron) is kept as recorded
 and not rewritten; none exist for this owner today. If the merge runs after
