@@ -14,6 +14,7 @@ import { RAW_GRADES as SHARED_RAW_GRADES } from '@/lib/listingTitle';
 import SCLogo from '@/components/SCLogo';
 import CartIcon from '@/components/CartIcon';
 import EbayHitsFeed from '@/components/EbayHitsFeed';
+import VintageLotsFeed from '@/components/VintageLotsFeed';
 
 function SearchIcon({ size = 16 }: { size?: number }) {
   return (
@@ -1063,20 +1064,23 @@ function FeedItem({ item }: { item: FeedEntry }) {
   );
 }
 
-// The feed is eBay hits only. The other chips — All activity, Want-list hits,
+// The feed is eBay hits plus Vintage lots (the daily 1953-1980 lot scan). The other chips — All activity, Want-list hits,
 // Comments, Following, Auctions — were either unbuilt ("coming soon") or
 // surfaced feeds nobody opened, so the row was mostly a menu of dead ends. The
 // eBay chip stays as the section's label rather than a control: there is
 // nothing to switch to. The removed chips and their feeds are preserved in
 // app/home/Saved/page.tsx.
 function FeedSection() {
+  // eBay hits (want-list cards) or Vintage lots (daily 1953-1980 lot scan).
+  const [tab, setTab] = useState<'hits' | 'lots'>('hits');
   return (
     <section>
       <div className="section-head">
         <span className="eyebrow" style={{ fontSize: 12 }}>★ Your Feed ★</span>
       </div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-        <span className="chip chip-rust">eBay hits</span>
+        <button type="button" onClick={() => setTab('hits')} className={tab === 'hits' ? 'chip chip-rust' : 'chip'} style={{ cursor: 'pointer' }}>eBay hits</button>
+        <button type="button" onClick={() => setTab('lots')} className={tab === 'lots' ? 'chip chip-rust' : 'chip'} style={{ cursor: 'pointer' }}>Vintage lots</button>
         {/* Pushed to the far edge so it reads as an account action rather than
             another feed filter. It moved here when the right-hand rail (which
             held the Account panel) was removed. */}
@@ -1085,7 +1089,7 @@ function FeedSection() {
         </div>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <EbayHitsFeed />
+        {tab === 'hits' ? <EbayHitsFeed /> : <VintageLotsFeed />}
       </div>
     </section>
   );
