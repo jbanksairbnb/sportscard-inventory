@@ -123,6 +123,28 @@ BEGIN
   THEN RAISE EXCEPTION 'review %', r->'report'->'review'; END IF;
 END $$;
 
+-- multi_base with exactly one base row at the slab's grade: resolved
+DO $$
+DECLARE r jsonb;
+BEGIN
+  r := public.hof_merge_rows(
+    '[{"_id":"a","Card #":"1","Owned":"Yes","Raw Grade":"EX","Cost":"$6","Value":"$591","Target Type":"Raw"},{"_id":"b","Card #":"1","Owned":"Yes","Grading Company":"PSA","Grade":"6","Cost":"$6","Value":"$591"},{"_id":"c","Card #":"2"}]',
+    '[{"_id":"h","Card #":"1","Owned":"Yes","Grading Company":"PSA","Grade":"6","Cost":"$600","Value":"$750"}]');
+  IF jsonb_array_length(r->'rows') <> 3 THEN RAISE EXCEPTION 'multi matched len %', r->'rows'; END IF;
+  IF r->'rows'->0->>'_id' <> 'a' OR r->'rows'->0->>'Extra Copy' <> 'Yes' OR r->'rows'->0->>'HOF' <> 'Yes' OR r->'rows'->0->>'Target Type' <> '' THEN RAISE EXCEPTION 'raw -> extra %', r->'rows'->0; END IF;
+  IF r->'rows'->1->>'_id' <> 'b' OR r->'rows'->1->>'Value' <> '$750' OR r->'rows'->1->>'Cost' <> '$600' OR r->'rows'->1->>'Notes' <> 'Base-set cost was $6' THEN RAISE EXCEPTION 'slab row %', r->'rows'->1; END IF;
+  IF r->'report'->'review' <> '[]'::jsonb OR (r->'report'->'cases'->>'multi_resolved')::int <> 1 OR (r->'report'->'cases'->>'same_slab')::int <> 1 THEN RAISE EXCEPTION 'report %', r->'report'; END IF;
+  IF (r->'report'->'removed_double_count'->>'value')::numeric <> 591 THEN RAISE EXCEPTION 'removed %', r->'report'; END IF;
+  r := public.hof_merge_rows(
+    '[{"_id":"a","Card #":"343","Owned":"No","Grading Company":"SGC","Grade":"6.5","Value":"$3"},{"_id":"b","Card #":"343","Owned":"No","Grading Company":"SGC","Grade":"6","Value":"$3"}]',
+    '[{"_id":"h","Card #":"343","Owned":"Yes","Grading Company":"SGC","Grade":"6.5","Cost":"$201","Value":"$242.50"}]');
+  IF jsonb_array_length(r->'rows') <> 1 OR r->'rows'->0->>'_id' <> 'a' OR r->'rows'->0->>'Owned' <> 'Yes' OR r->'rows'->0->>'Cost' <> '$201' THEN RAISE EXCEPTION 'cepeda %', r->'rows'; END IF;
+  r := public.hof_merge_rows(
+    '[{"_id":"a","Card #":"52","Owned":"No","Grading Company":"PSA","Grade":"6","Value":"$3"},{"_id":"b","Card #":"52","Owned":"Yes","Raw Grade":"EX","Cost":"$200","Value":"$300"}]',
+    '[{"_id":"h","Card #":"52","Owned":"Yes","Grading Company":"PSA","Grade":"6","Cost":"$588","Value":"$806.40"}]');
+  IF jsonb_array_length(r->'rows') <> 2 OR r->'rows'->0->>'Value' <> '$806.40' OR r->'rows'->1->>'Extra Copy' <> 'Yes' OR r->'rows'->1->>'Value' <> '$300' THEN RAISE EXCEPTION 'clemente %', r->'rows'; END IF;
+END $$;
+
 -- card numbers match trimmed and case-insensitive
 DO $$
 DECLARE r jsonb;
@@ -151,7 +173,7 @@ BEGIN
   SELECT to_jsonb(s) INTO pre_h FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-hof';
 
   rep := public.hof_merge_apply(owner, 'zz-hoftest-hof', 'zz-hoftest-base', 'zz-test', true);
-  IF (rep->'cases'->>'hof_only')::int <> 29 OR (rep->'cases'->>'base_only')::int <> 16 THEN RAISE EXCEPTION 'dry run cases %', rep->'cases'; END IF;
+  IF (rep->'cases'->>'hof_only')::int <> 32 OR (rep->'cases'->>'base_only')::int <> 16 THEN RAISE EXCEPTION 'dry run cases %', rep->'cases'; END IF;
   IF (SELECT to_jsonb(s) FROM public.sets s WHERE user_id = owner AND slug = 'zz-hoftest-base') <> pre_b
      OR NOT EXISTS (SELECT 1 FROM public.sets WHERE user_id = owner AND slug = 'zz-hoftest-hof')
      OR EXISTS (SELECT 1 FROM public.set_merge_backups WHERE batch = 'zz-test')

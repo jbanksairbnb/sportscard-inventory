@@ -74,7 +74,8 @@ DECLARE
   rm_cost numeric := 0;
   h jsonb; br jsonb; slot jsonb; ex jsonb; o jsonb;
   k text; f text; cs text; nid text; note text;
-  idxs int[]; i int; n int;
+  idxs int[]; m int[]; i int; j int; n int;
+  drop_idx jsonb := '{}'::jsonb;  -- base indexes removed (unowned duplicate placeholders)
   h_owned boolean; b_owned boolean; has_target boolean;
 BEGIN
   FOR h IN SELECT value FROM jsonb_array_elements(coalesce(hof, '[]'::jsonb)) LOOP
@@ -83,6 +84,28 @@ BEGIN
       FROM jsonb_array_elements(b) WITH ORDINALITY e(v, ord)
      WHERE k <> '' AND lower(btrim(coalesce(v->>'Card #', ''))) = k;
     n := cardinality(idxs);
+
+    -- Several base rows for this card #: if exactly one has the slab's grade,
+    -- it is the slab. Other owned rows become extra copies; other unowned
+    -- rows are duplicate placeholders and are dropped.
+    IF n > 1 THEN
+      SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO m FROM unnest(idxs) x
+       WHERE public.hof_nonempty(b->x->'Grade') AND b->x->>'Grade' = coalesce(h->>'Grade', '');
+      IF cardinality(m) = 1 THEN
+        cases := cases || jsonb_build_object('multi_resolved', coalesce((cases->>'multi_resolved')::int, 0) + 1);
+        FOREACH j IN ARRAY idxs LOOP
+          CONTINUE WHEN j = m[1];
+          IF coalesce(b->j->>'Owned', '') = 'Yes' THEN
+            ex := (b->j) || '{"Extra Copy":"Yes","HOF":"Yes"}'::jsonb;
+            FOREACH f IN ARRAY target_fields LOOP ex := ex || jsonb_build_object(f, ''); END LOOP;
+            b := jsonb_set(b, ARRAY[j::text], ex);
+          ELSE
+            drop_idx := drop_idx || jsonb_build_object(j::text, true);
+          END IF;
+        END LOOP;
+        idxs := m; n := 1;
+      END IF;
+    END IF;
 
     IF n = 0 OR n > 1 THEN
       ex := h || '{"HOF":"Yes"}'::jsonb;
@@ -162,7 +185,7 @@ BEGIN
 
   o := '[]'::jsonb;
   FOR i IN 0 .. jsonb_array_length(b) - 1 LOOP
-    o := o || jsonb_build_array(b->i);
+    IF NOT drop_idx ? i::text THEN o := o || jsonb_build_array(b->i); END IF;
     IF after ? i::text THEN o := o || (after->(i::text)); END IF;
   END LOOP;
   o := o || tail;
