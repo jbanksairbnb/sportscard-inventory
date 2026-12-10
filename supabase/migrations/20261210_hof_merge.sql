@@ -114,8 +114,9 @@ BEGIN
           slot := slot || jsonb_build_object('Notes',
             CASE WHEN public.hof_nonempty(br->'Notes') THEN (br->>'Notes') || '; ' || note ELSE note END);
         END IF;
-        rm_val := rm_val + public.hof_money(br->'Value');
-        rm_cost := rm_cost + public.hof_money(br->'Cost');
+        -- only what the HOF row actually replaced leaves the totals
+        IF public.hof_nonempty(h->'Value') THEN rm_val := rm_val + public.hof_money(br->'Value'); END IF;
+        IF public.hof_nonempty(h->'Cost') THEN rm_cost := rm_cost + public.hof_money(br->'Cost'); END IF;
       ELSIF h_owned THEN
         -- slab fills the slot: copy fields come wholesale from the HOF row
         slot := br || '{"HOF":"Yes"}'::jsonb;

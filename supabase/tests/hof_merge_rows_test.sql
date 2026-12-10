@@ -87,6 +87,18 @@ BEGIN
   THEN RAISE EXCEPTION 'same_slab removed %', r->'report'; END IF;
 END $$;
 
+-- same_slab: a base cost kept because the HOF row has none is not "removed"
+DO $$
+DECLARE r jsonb;
+BEGIN
+  r := public.hof_merge_rows(
+    '[{"_id":"b","Card #":"7","Owned":"Yes","Grade":"5","Cost":"$35","Value":"$10"}]',
+    '[{"_id":"h","Card #":"7","Owned":"Yes","Grading Company":"PSA","Grade":"5","Value":"$40"}]');
+  IF r->'rows'->0->>'Cost' <> '$35' THEN RAISE EXCEPTION 'same_slab keeps base cost %', r->'rows'->0; END IF;
+  IF (r->'report'->'removed_double_count'->>'cost')::numeric <> 0 OR (r->'report'->'removed_double_count'->>'value')::numeric <> 10
+  THEN RAISE EXCEPTION 'same_slab removed counts only dropped fields: %', r->'report'->'removed_double_count'; END IF;
+END $$;
+
 -- neither owned: targets merged
 DO $$
 DECLARE r jsonb;
