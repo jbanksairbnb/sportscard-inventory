@@ -36,7 +36,8 @@ A graded copy fills the card's slot in the set.
 - Any cost, value or purchase detail silently dropped.
 - Raw copies inflating completion, or a slab and a raw copy sharing one
   value history.
-- Deleting the old HOF sets before the owner has checked the result.
+- Changing anything before the owner has read the dry-run report, or
+  deleting a set without a full backup of its rows.
 
 ## Approaches considered
 
@@ -90,8 +91,8 @@ exist today.
 to the base slug (~1,360 rows). Rows keep their grade, so slab and raw
 histories stay separate.
 
-**Old HOF sets:** left as they are; deleted only after the owner checks
-and says so.
+**Old HOF sets:** removed at apply time, after their full rows are backed
+up (see Historical collection value).
 
 **Safety:** before writing, store a JSON backup of every affected set's
 `rows` (base and HOF) in a backup table. Dry run first: produce a per-year
@@ -111,6 +112,35 @@ Then apply. One year can be rolled back from the backup.
   at target) and an "Extra copies" filter. Show HOF and Extra Copy as
   columns that can be edited.
 - **Value and cost totals:** unchanged (all rows count).
+
+## Historical collection value
+
+The owner wants past monthly values restated consistently, with double
+counting removed, not left as a stale split.
+
+How snapshots work today: months with `source = 'reconstructed'` (Sep–Nov
+2026 for this owner) are rebuilt on every visit to /collection-value from
+`card_value_history` against the cards owned today; the current month is
+`live`. No `month_end` snapshots exist for this owner yet. A card's history
+is matched on `set_slug | card key (year, brand, number, grade/company or
+raw grade)`.
+
+So restating needs no separate step: once rows are merged and
+`card_value_history.set_slug` is re-pointed to the base slug, the next visit
+rebuilds Sep–Dec against the merged sets. Expected effect: the 19 slabs entered
+twice drop out (≈ $2,380 value, ≈ $1,380 cost); the ~318 raw-plus-slab pairs
+are real cards and stay. The dry-run report shows before/after totals per
+month.
+
+Any `month_end` snapshot (written by the monthly cron) is kept as recorded
+and not rewritten; none exist for this owner today. If the merge runs after
+the Jan 1 cron, rerun that month with `?month=2026-12` after the merge.
+
+Because the value page counts every set, the old HOF sets must leave the
+collection at the same moment their rows land in the base sets, or each slab
+counts twice. **Change from the first draft (pending owner OK):** the apply
+step deletes the old HOF sets right after backing up their full rows; a year
+can be restored from the backup.
 
 ## Calls made without the owner (check these)
 
