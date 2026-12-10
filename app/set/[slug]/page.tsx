@@ -29,7 +29,7 @@ import { BidderSuggestionsPanel, computeBidderSuggestions, type BidderRow, type 
 import { loadBidderActivity } from '@/lib/bidderActivity';
 import { cropScanPadding } from "@/lib/scanAutoCrop";
 import CopyListingLink from "@/components/CopyListingLink";
-import { computeSetCompletion, isExtraCopy } from '@/lib/setSlots';
+import { computeSetCompletion, gradedHofNeeds, isExtraCopy, isHof, slotKey } from '@/lib/setSlots';
 
 /* =====================  Constants  ===================== */
 // Notes is a free-form per-row text field shown beneath the player name in
@@ -38,7 +38,7 @@ import { computeSetCompletion, isExtraCopy } from '@/lib/setSlots';
 // The legacy "Graded" yes/no column was removed; whether a card is graded is
 // now derived from whether the Grading Company is filled in.
 const EXPECTED_HEADERS = [
-  "Card #", "Description", "Notes", "Tag #", "Owned", "Raw Grade",
+  "Card #", "Description", "Notes", "Tag #", "Owned", "HOF", "Extra Copy", "Raw Grade",
     "Grading Company", "Grade", "Cost", "Value", "Target Price", "Target Type", "Target Condition - Low", "Target Condition - High", "Target Grading Companies",
   "Sale Price", "Date Purchased", "Purchased From", "Upload Image(s)",
 ];
@@ -628,7 +628,7 @@ export default function SetEditorPage() {
   const [sport, setSport] = useState<string>("baseball");
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [saveStatus, setSaveStatus] = useState<string>("");
-  const [showNeededOnly, setShowNeededOnly] = useState<boolean>(false);
+  const [view, setView] = useState<'all' | 'needed' | 'gradedHof' | 'extras'>('all');
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [isShared, setIsShared] = useState(false);
@@ -1355,7 +1355,11 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
 
   const displayRows = useMemo(() => {
     let filtered = rows.map((r, idx) => ({ row: r, origIndex: idx }));
-    if (showNeededOnly) filtered = filtered.filter(({ row }) => String(row["Owned"] ?? "") !== "Yes");
+    if (view === 'needed') filtered = filtered.filter(({ row }) => !isExtraCopy(row) && String(row["Owned"] ?? "") !== "Yes");
+    else if (view === 'gradedHof') {
+      const needs = gradedHofNeeds(rows);
+      filtered = filtered.filter(({ row, origIndex }) => isHof(row) && !isExtraCopy(row) && needs.has(slotKey(row, origIndex)));
+    } else if (view === 'extras') filtered = filtered.filter(({ row }) => isExtraCopy(row));
     if (!sortKey) return filtered;
     const dir = sortDir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
@@ -1388,7 +1392,19 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
       if (at === "" && bt !== "") return 1; if (bt === "" && at !== "") return -1;
       return at.localeCompare(bt) * dir;
     });
-  }, [rows, showNeededOnly, sortKey, sortDir]);
+  }, [rows, view, sortKey, sortDir]);
+
+  const viewPills = useMemo(() => {
+    const hofNeeded = gradedHofNeeds(rows).size;
+    const extras = rows.filter(isExtraCopy).length;
+    const pills: { key: 'all' | 'needed' | 'gradedHof' | 'extras'; label: string }[] = [
+      { key: 'all', label: 'All' },
+      { key: 'needed', label: 'Needed' },
+    ];
+    if (hofNeeded > 0) pills.push({ key: 'gradedHof', label: `Graded HOF needed (${hofNeeded})` });
+    if (extras > 0) pills.push({ key: 'extras', label: `Extra copies (${extras})` });
+    return pills;
+  }, [rows]);
 
   // Flat image list across every visible row, in the table's display order.
   // Used by the page-level lightbox so clicking any thumbnail lets the
@@ -1547,10 +1563,12 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-mute)', fontWeight: 700 }}>{rows.length} rows</span>
-              <button type="button" onClick={() => setShowNeededOnly(s => !s)}
-                className={`btn btn-sm ${showNeededOnly ? 'btn-primary' : 'btn-ghost'}`}>
-                {showNeededOnly ? 'Showing: Needed' : 'Show Needed Only'}
-              </button>
+              {viewPills.map(p => (
+                <button key={p.key} type="button" onClick={() => setView(p.key)}
+                  className={`btn btn-sm ${view === p.key ? 'btn-primary' : 'btn-ghost'}`}>
+                  {p.label}
+                </button>
+              ))}
               <button type="button" onClick={() => setEbaySearchOpen(true)}
                 disabled={!slug || slug === 'new'}
                 title="Search eBay for the cards you still need in this set, in your target condition"
@@ -1685,6 +1703,8 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
                       </th>
                     )}
                     <SortableHeader label="Owned" />
+                    <SortableHeader label="HOF" />
+                    <SortableHeader label="Extra Copy" display="Extra" />
                     <SortableHeader label="Raw Grade" />
                     <SortableHeader label="Grading Company" display="Grading Co." />
                     <SortableHeader label="Grade" />
@@ -1747,6 +1767,14 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
                           {YES_NO.map((o) => <option key={o} value={o}>{o}</option>)}
                           <option value=""></option>
                         </select>
+                      </td>
+                      <td style={{ padding: '6px 8px', verticalAlign: 'top', textAlign: 'center' }}>
+                        <input type="checkbox" checked={isHof(row)} title="Hall of Famer"
+                          onChange={(e) => onChangeCell(origIndex, "HOF", e.target.checked ? "Yes" : "")} />
+                      </td>
+                      <td style={{ padding: '6px 8px', verticalAlign: 'top', textAlign: 'center' }}>
+                        <input type="checkbox" checked={isExtraCopy(row)} title="Extra copy — doesn't count toward completion"
+                          onChange={(e) => onChangeCell(origIndex, "Extra Copy", e.target.checked ? "Yes" : "")} />
                       </td>
                       <td style={{ padding: '6px 8px', verticalAlign: 'top' }}>
                         <select value={v(row["Raw Grade"])} onChange={(e) => onChangeCell(origIndex, "Raw Grade", e.target.value)} style={CELL_SELECT}>
