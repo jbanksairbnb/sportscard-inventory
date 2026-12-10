@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { createClient } from '@/lib/supabase/client';
-import { fetchAll } from '@/lib/supabase/fetchAll';
+import { fetchAllConcurrent } from '@/lib/supabase/fetchAll';
 import SCLogo from '@/components/SCLogo';
 import HistoricalValueImportModal from '@/components/HistoricalValueImportModal';
 import { cardValueKey } from '@/lib/cardValueHistory';
@@ -83,20 +83,26 @@ export default function CollectionValuePage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { router.push('/login'); return; }
 
-      const [setsRes, marks, stored, itemsRes] = await Promise.all([
+      const HIST_COLS = 'set_slug, card_year, card_brand, card_number, card_grade, card_grading_company, card_raw_grade, market_value, created_at';
+      const history = (cols: string) => fetchAllConcurrent<any>((from, to) => supabase.from('card_value_history')
+        .select(cols).eq('user_id', user.id).order('created_at').order('id').range(from, to));
+      const [setsRes, marks, storedSummary, storedMonthEnd, itemsRes] = await Promise.all([
         supabase.from('sets').select('slug, title, year, brand, purpose, rows').eq('user_id', user.id),
-        // mark_kind and the note text only weight a mark in the market index;
-        // a deployment without those columns falls back to the plain select.
+        // mark_kind and the note text only weight a mark in the market index.
+        // mark_notes is a stored copy of snapshot->>notes: reading it from the
+        // snapshot jsonb instead is ~50× slower. Older schemas fall back.
         (async () => {
-          const withKind = await fetchAll<any>((from, to) => supabase.from('card_value_history')
-            .select('set_slug, card_year, card_brand, card_number, card_grade, card_grading_company, card_raw_grade, market_value, created_at, mark_kind, mark_notes:snapshot->>notes')
-            .eq('user_id', user.id).order('created_at').range(from, to));
+          const fast = await history(`${HIST_COLS}, mark_kind, mark_notes`);
+          if (fast.length) return fast;
+          const withKind = await history(`${HIST_COLS}, mark_kind, mark_notes:snapshot->>notes`);
           if (withKind.length) return withKind;
-          return fetchAll<any>((from, to) => supabase.from('card_value_history')
-            .select('set_slug, card_year, card_brand, card_number, card_grade, card_grading_company, card_raw_grade, market_value, created_at')
-            .eq('user_id', user.id).order('created_at').range(from, to));
+          return history(HIST_COLS);
         })(),
-        supabase.from('collection_value_snapshots').select('*').eq('user_id', user.id).order('month'),
+        // Only month-end snapshots are used as stored (the rest are rebuilt
+        // each visit), so only they are read whole; for the others, just
+        // enough to tell whether the rebuilt copy needs saving again.
+        supabase.from('collection_value_snapshots').select('month, source, total_value, total_cost, owned_cards, valued_cards, coverage').eq('user_id', user.id),
+        supabase.from('collection_value_snapshots').select('*').eq('user_id', user.id).eq('source', 'month_end').order('month'),
         // Singles & items. A missing table (migration not run) just means no items.
         supabase.from('collection_items').select('*').eq('user_id', user.id),
       ]);
@@ -108,7 +114,14 @@ export default function CollectionValuePage() {
       // A missing table (migration not run yet) shouldn't blank the page: we can
       // still show the live numbers, just without stored history.
       const have = new Map<string, Snapshot>();
-      for (const r of (stored.data || []) as any[]) have.set(r.month, { ...r, total_value: Number(r.total_value), total_cost: Number(r.total_cost), coverage: r.coverage === null ? null : Number(r.coverage) });
+      for (const r of (storedMonthEnd.data || []) as any[]) have.set(r.month, { ...r, total_value: Number(r.total_value), total_cost: Number(r.total_cost), coverage: r.coverage === null ? null : Number(r.coverage) });
+      // Summary of every stored row, month_end or not, to skip re-saving a
+      // rebuilt month that comes out the same as last visit.
+      const savedSig = new Map<string, string>();
+      const sig = (s: { source: string; total_value: unknown; total_cost: unknown; owned_cards: unknown; valued_cards: unknown; coverage: unknown }) =>
+        [s.source, Number(s.total_value).toFixed(2), Number(s.total_cost).toFixed(2), Number(s.owned_cards), Number(s.valued_cards),
+          s.coverage === null || s.coverage === undefined ? '' : Number(s.coverage).toFixed(4)].join('|');
+      for (const r of (storedSummary.data || []) as any[]) savedSig.set(r.month, sig(r));
 
       const cards = [...extractCards((setsRes.data || []) as SetInput[]), ...extractItemCards(items)];
       const thisMonth = monthOf(new Date());
@@ -162,10 +175,14 @@ export default function CollectionValuePage() {
         }
       }
 
-      if (toWrite.length) {
-        const { error: werr } = await supabase.from('collection_value_snapshots')
-          .upsert(toWrite.map(s => ({ user_id: user.id, ...s })));
-        if (werr) console.warn('[collection-value] snapshot save failed:', werr.message);
+      // Save in the background: nothing on the page waits on it, and a rebuilt
+      // month is only re-sent (each carries every card's value, megabytes for
+      // a big collection) when it differs from what is stored.
+      const changed = toWrite.filter(s => savedSig.get(s.month) !== sig(s));
+      if (changed.length) {
+        void supabase.from('collection_value_snapshots')
+          .upsert(changed.map(s => ({ user_id: user.id, ...s })))
+          .then(({ error: werr }) => { if (werr) console.warn('[collection-value] snapshot save failed:', werr.message); });
       }
 
       const list = [...out.values()].sort((a, b) => a.month.localeCompare(b.month));
