@@ -138,7 +138,7 @@ the Jan 1 cron, rerun that month with `?month=2026-12` after the merge.
 
 Because the value page counts every set, the old HOF sets must leave the
 collection at the same moment their rows land in the base sets, or each slab
-counts twice. **Change from the first draft (pending owner OK):** the apply
+counts twice. **Owner approved (2026-12-10):** the apply
 step deletes the old HOF sets right after backing up their full rows; a year
 can be restored from the backup.
 
