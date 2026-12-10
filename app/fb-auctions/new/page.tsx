@@ -250,10 +250,9 @@ function NewFbAuctionPageInner() {
           .from('sets').select('rows').eq('user_id', user.id).eq('slug', slug).maybeSingle();
         if (!setRow) continue;
         const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-        const { nextRows, touched, ownedCount } = applyOwnedTransition(rows, cards, false);
+        const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, cards, false);
         if (!touched) continue;
-        const ownedPct = nextRows.length > 0 ? (ownedCount / nextRows.length) * 100 : 0;
-        await supabase.from('sets').update({
+                await supabase.from('sets').update({
           rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now(),
         }).eq('user_id', user.id).eq('slug', slug);
       }

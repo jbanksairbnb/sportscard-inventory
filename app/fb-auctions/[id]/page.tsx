@@ -393,10 +393,9 @@ export default function ManageFbAuctionPage() {
         .maybeSingle();
       if (!setRow) continue;
       const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-      const { nextRows, touched, ownedCount } = applyOwnedTransition(rows, cards, owned);
+      const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, cards, owned);
       if (!touched) continue;
-      const ownedPct = nextRows.length > 0 ? (ownedCount / nextRows.length) * 100 : 0;
-      await supabase
+            await supabase
         .from('sets')
         .update({ rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now() })
         .eq('user_id', userId)

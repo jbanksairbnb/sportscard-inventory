@@ -17,6 +17,7 @@ import MultiCardSplitter, { SplitResult } from '@/components/MultiCardSplitter';
 import AIGradeBadge from '@/components/AIGradeBadge';
 import AIGradeToggle, { loadAIGradePreference, saveAIGradePreference } from '@/components/AIGradeToggle';
 import { useAIGrade, type AIGradeItem } from '@/lib/ai/use-ai-grade';
+import { computeSetCompletion } from '@/lib/setSlots';
 
 type CardRow = Record<string, unknown>;
 type SetSummary = {
@@ -288,9 +289,7 @@ export default function ScanMultiCardPage() {
       }
     }
 
-    const ownedCount = updatedRows.filter(r => String(r['Owned'] || '') === 'Yes').length;
-    const total = updatedRows.length;
-    const ownedPct = total > 0 ? (ownedCount / total) * 100 : 0;
+    const { ownedCount, ownedPct } = computeSetCompletion(updatedRows);
     const { error: updErr } = await supabase.from('sets')
       .update({
         rows: updatedRows,

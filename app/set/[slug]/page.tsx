@@ -29,6 +29,7 @@ import { BidderSuggestionsPanel, computeBidderSuggestions, type BidderRow, type 
 import { loadBidderActivity } from '@/lib/bidderActivity';
 import { cropScanPadding } from "@/lib/scanAutoCrop";
 import CopyListingLink from "@/components/CopyListingLink";
+import { computeSetCompletion, isExtraCopy } from '@/lib/setSlots';
 
 /* =====================  Constants  ===================== */
 // Notes is a free-form per-row text field shown beneath the player name in
@@ -98,9 +99,7 @@ function normalizeNumericGrade(input: any) {
   return GRADES_NUMERIC.includes(s) ? s : "";
 }
 function computeOwnedStats(rows: any[]) {
-  const total = rows?.length || 0;
-  const owned = rows?.filter((r) => String(r?.["Owned"] || "") === "Yes").length || 0;
-  return { ownedCount: owned, ownedPct: total ? (owned / total) * 100 : 0 };
+  return computeSetCompletion(rows || []);
 }
 function toNumber(v: unknown): number {
   if (typeof v === "number") return isFinite(v) ? v : 0;
@@ -833,7 +832,7 @@ export default function SetEditorPage() {
     if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
     if (!slug || slug === "new" || !datasetTitle || !userId) return;
     const theRows = nextRows ?? rowsRef.current;
-    const { ownedCount, ownedPct } = computeOwnedStats(theRows);
+    const { ownedCount, ownedPct, rowCount } = computeOwnedStats(theRows);
     const { totalCost, totalValue, gainLoss } = computeFinancials(theRows);
     const supabase = createClient();
     await supabase.from("sets").upsert({
@@ -841,7 +840,7 @@ export default function SetEditorPage() {
       year: Number(year) || null, brand, description: desc,
       owner_email: userEmail,
       purpose,
-      rows: theRows, row_count: theRows.length,
+      rows: theRows, row_count: rowCount,
       owned_count: ownedCount, owned_pct: ownedPct,
       total_cost: totalCost, total_value: totalValue, gain_loss: gainLoss,
       updated_at: Date.now(),
@@ -1281,7 +1280,7 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
 
   async function handleExportWantListPdf() {
     if (!rows.length) { alert("No data to export."); return; }
-    const needed = rows.filter(r => String(r["Owned"] ?? "").toLowerCase() !== "yes");
+    const needed = rows.filter(r => !isExtraCopy(r) && String(r["Owned"] ?? "").toLowerCase() !== "yes");
     if (!needed.length) {
       alert("No needed cards to export — every card in this set is marked Owned.");
       return;
@@ -1988,7 +1987,7 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
             setInfoEditOpen(false);
             if (userId && slug && slug !== 'new') {
               const supabase = createClient();
-              const { ownedCount, ownedPct } = computeOwnedStats(rows);
+              const { ownedCount, ownedPct, rowCount } = computeOwnedStats(rows);
               const { totalCost, totalValue, gainLoss } = computeFinancials(rows);
               await supabase.from('sets').upsert({
                 user_id: userId, slug,
@@ -1999,7 +1998,7 @@ async function handleImageUpload(origIndex: number, slot: 1 | 2, file: File) {
                 sport: patch.sport,
                 purpose: patch.purpose,
                 owner_email: userEmail,
-                rows, row_count: rows.length,
+                rows, row_count: rowCount,
                 owned_count: ownedCount, owned_pct: ownedPct,
                 total_cost: totalCost, total_value: totalValue, gain_loss: gainLoss,
                 updated_at: Date.now(),
@@ -2232,8 +2231,7 @@ function ListCompleteSetModal({
   onCancel: () => void;
   onSaved: (l: { id: string; status: string; asking_price: number | null }) => void;
 }) {
-  const ownedCount = rows.filter(r => String(r['Owned'] || '') === 'Yes').length;
-  const totalRows = rows.length;
+  const { ownedCount, rowCount: totalRows } = computeSetCompletion(rows);
   const [title, setTitle2] = useState(existing ? '' : `${setTitle} — Complete Set`);
   const [fbUrl, setFbUrl] = useState('');
   const [fbUrlHadValue, setFbUrlHadValue] = useState(false);
