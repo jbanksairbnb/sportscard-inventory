@@ -395,7 +395,7 @@ export default function ManageFbAuctionPage() {
       const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
       const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, cards, owned);
       if (!touched) continue;
-            await supabase
+      await supabase
         .from('sets')
         .update({ rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now() })
         .eq('user_id', userId)

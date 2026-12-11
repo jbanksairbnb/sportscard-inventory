@@ -252,7 +252,7 @@ function NewFbAuctionPageInner() {
         const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
         const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, cards, false);
         if (!touched) continue;
-                await supabase.from('sets').update({
+        await supabase.from('sets').update({
           rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now(),
         }).eq('user_id', user.id).eq('slug', slug);
       }
