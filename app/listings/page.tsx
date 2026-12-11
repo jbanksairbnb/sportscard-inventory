@@ -18,6 +18,7 @@ import PurchaseDetailModal, { PurchaseDetail } from '@/components/PurchaseDetail
 import MarketResearchModal from '@/components/MarketResearchModal';
 import PhotoEditor from '@/components/PhotoEditor';
 import Thumb from '@/components/Thumb';
+import { computeSetCompletion } from '@/lib/setSlots';
 
 type ConditionType = 'raw' | 'graded';
 type Status = 'draft' | 'active' | 'sold' | 'removed';
@@ -2837,7 +2838,7 @@ function InventoryListingWizard({
             ) : (
               <div style={{ maxHeight: 420, overflowY: 'auto', display: 'grid', gap: 6 }}>
                 {filteredSets.map(s => {
-                  const ownedCount = (s.rows || []).filter(r => String(r['Owned'] || '') === 'Yes').length;
+                  const ownedCount = computeSetCompletion(s.rows || []).ownedCount;
                   const isChosen = s.slug === chosenSlug;
                   return (
                     <button key={s.slug} type="button" onClick={() => setChosenSlug(s.slug)}

@@ -7,6 +7,7 @@ import SCLogo from '@/components/SCLogo';
 import SetCardsView, { SetCardRow } from '@/components/SetCardsView';
 import CopyLinkButton from '@/components/CopyLinkButton';
 import ListingGallery from '@/components/ListingGallery';
+import { computeSetCompletion } from '@/lib/setSlots';
 
 // Public, no-login page for a single listing — a card, a complete set, or a
 // multi-card lot. Sellers paste /l/<listing-id> into Facebook posts. Buyers
@@ -175,8 +176,9 @@ export default async function PublicListingPage(props: { params: Promise<{ id: s
       .eq('user_id', listing.user_id).eq('slug', listing.set_slug!).maybeSingle();
     if (set) {
       rows = (Array.isArray(set.rows) ? set.rows : []) as SetCardRow[];
-      totalCount = set.row_count ?? rows.length;
-      ownedCount = set.owned_count ?? rows.filter(r => String(r['Owned'] || '') === 'Yes').length;
+      const done = computeSetCompletion(rows);
+      totalCount = set.row_count ?? done.rowCount;
+      ownedCount = set.owned_count ?? done.ownedCount;
     }
   }
 

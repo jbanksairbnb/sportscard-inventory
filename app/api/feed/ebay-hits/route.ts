@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { NextRequest, NextResponse } from 'next/server'
 import { rawGradeToPsa, targetGradeToPsa } from '@/lib/gradeEquivalence'
+import { isExtraCopy } from '@/lib/setSlots'
 
 const RAW_GRADE_RANKS: Record<string, number> = {
   'P': 0, 'PR': 0, 'POOR': 0,
@@ -513,6 +514,7 @@ export async function POST(req: NextRequest) {
     const includeEquivalent = !!setDefault.include_equivalent_grades
     const includeUpgrades = !!setDefault.include_upgrades
     for (const row of (s.rows || []) as Record<string, unknown>[]) {
+      if (isExtraCopy(row)) continue
       const isOwned = String(row['Owned'] || '') === 'Yes'
       const player = String(row['Player'] || row['Description'] || '').trim()
       const cardNumber = String(row['Card #'] || '').trim()

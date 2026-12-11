@@ -30,6 +30,7 @@ import CartIcon from '@/components/CartIcon';
 import WantListHitsFeed from '@/components/WantListHitsFeed';
 import EbayHitsFeed from '@/components/EbayHitsFeed';
 import AuctionHitsFeed from '@/components/AuctionHitsFeed';
+import { computeSetCompletion } from '@/lib/setSlots';
 
 function SearchIcon({ size = 16 }: { size?: number }) {
   return (
@@ -548,9 +549,7 @@ function WantListModal({ onClose }: { onClose: () => void }) {
     const s = setsRef.current.find(x => x.slug === slug);
     if (!s || !userId) return;
     const rows = s.rows;
-    const total = rows.length;
-    const ownedCount = rows.filter(r => String(r['Owned'] || '') === 'Yes').length;
-    const ownedPct = total ? (ownedCount / total) * 100 : 0;
+    const { rowCount: total, ownedCount, ownedPct } = computeSetCompletion(rows);
     const toNum = (v: unknown) => { const n = Number(String(v ?? '').replace(/[$,]/g, '').trim()); return Number.isFinite(n) ? n : 0; };
     const totalCost = rows.reduce((a, r) => a + toNum(r['Cost']), 0);
     const totalValue = rows.reduce((a, r) => a + toNum(r['Value']), 0);

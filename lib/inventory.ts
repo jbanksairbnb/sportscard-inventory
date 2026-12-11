@@ -1,5 +1,6 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { ITEMS_SLUG } from '@/lib/itemsSource'
+import { computeSetCompletion } from '@/lib/setSlots'
 
 type Row = Record<string, unknown>
 
@@ -39,7 +40,7 @@ export function applyOwnedTransition(
   rows: Row[],
   selector: RowSelector,
   owned: boolean,
-): { nextRows: Row[]; touched: boolean; ownedCount: number } {
+): { nextRows: Row[]; touched: boolean; ownedCount: number; ownedPct: number; rowCount: number } {
   const desired = owned ? 'Yes' : 'No'
   let touched = false
   const nextRows = rows.map(r => {
@@ -78,8 +79,8 @@ export function applyOwnedTransition(
     }
     return next
   })
-  const ownedCount = nextRows.filter(r => String(r['Owned'] ?? '') === 'Yes').length
-  return { nextRows, touched, ownedCount }
+  const { ownedCount, ownedPct, rowCount } = computeSetCompletion(nextRows)
+  return { nextRows, touched, ownedCount, ownedPct, rowCount }
 }
 
 // Populate a buyer's matching set rows after a marketplace purchase.
@@ -169,9 +170,7 @@ export async function claimPurchaseIntoBuyerSets(
       return next;
     });
     if (!touched) continue;
-    const ownedCount = nextRows.filter(r => String(r['Owned'] ?? '') === 'Yes').length;
-    const total = nextRows.length;
-    const ownedPct = total > 0 ? (ownedCount / total) * 100 : 0;
+    const { ownedCount, ownedPct } = computeSetCompletion(nextRows);
     await supabase
       .from('sets')
       .update({ rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now() })
@@ -235,11 +234,9 @@ export async function markSourceRowOwned(
   const selector: RowSelector = rowId
     ? { rowIds: new Set([rowId]) }
     : { cardNumbers: new Set([String(cardNumber).trim()]) };
-  const { nextRows, touched, ownedCount } = applyOwnedTransition(rows, selector, owned)
+  const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, selector, owned)
   if (!touched) return false
 
-  const total = nextRows.length
-  const ownedPct = total > 0 ? (ownedCount / total) * 100 : 0
   await supabase
     .from('sets')
     .update({ rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now() })

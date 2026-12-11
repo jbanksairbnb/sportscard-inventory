@@ -8,6 +8,7 @@ import Image from "next/image";
 import Papa from "papaparse";
 import { BRANDS as BRAND_NAMES } from "@/lib/brands";
 import { RAW_GRADES as SHARED_RAW_GRADES } from "@/lib/listingTitle";
+import { computeSetCompletion } from '@/lib/setSlots';
 
 /* =====================  Constants  ===================== */
 const EXPECTED_HEADERS = [
@@ -138,8 +139,7 @@ function downloadCSV(filename: string, rows: Array<Record<string, any>>) {
   URL.revokeObjectURL(url);
 }
 function computeOwnedStats(rows: any[]) {
-  const total = rows?.length || 0;
-  const owned = rows?.filter((r) => String(r?.["Owned"] || "") === "Yes").length || 0;
+  const { rowCount: total, ownedCount: owned } = computeSetCompletion(rows || []);
   const pct = total ? (owned / total) * 100 : 0;
   return { ownedCount: owned, ownedPct: pct, total };
 }

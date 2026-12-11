@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client';
 import SCLogo from '@/components/SCLogo';
 import { BRANDS as BRAND_NAMES } from '@/lib/brands';
 import { RAW_GRADES as SHARED_RAW_GRADES } from '@/lib/listingTitle';
+import { computeSetCompletion } from '@/lib/setSlots';
 
 // CSV schema for uploads. 'Notes' and 'Tag #' are seller-bookkeeping
 // fields — both optional (kept out of REQUIRED_HEADERS so old backups
@@ -63,8 +64,7 @@ function normalizeNumericGrade(input: any) {
   return GRADES_NUMERIC.includes(s) ? s : '';
 }
 function computeOwnedStats(rows: any[]) {
-  const total = rows?.length || 0;
-  const owned = rows?.filter((r) => String(r?.['Owned'] || '') === 'Yes').length || 0;
+  const { rowCount: total, ownedCount: owned } = computeSetCompletion(rows || []);
   return { ownedCount: owned, ownedPct: total ? (owned / total) * 100 : 0 };
 }
 function toNumber(v: unknown): number {
@@ -342,7 +342,7 @@ export default function NewSetPage() {
       user_id: userId, slug: newSlug, title: newTitle,
       year: Number(year) || null, brand: brand.trim(), description: desc, sport,
       purpose,
-      rows, row_count: rows.length, owned_count: ownedCount, owned_pct: ownedPct,
+      rows, row_count: computeSetCompletion(rows).rowCount, owned_count: ownedCount, owned_pct: ownedPct,
       total_cost: totalCost, total_value: totalValue, gain_loss: gainLoss,
       updated_at: Date.now(),
     }, { onConflict: 'user_id,slug' });
