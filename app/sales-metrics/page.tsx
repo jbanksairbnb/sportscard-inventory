@@ -20,7 +20,20 @@ type SaleEvent = {
   buyerKey: string | null;
   buyerName: string | null;
   itemLabel: string | null; // what was purchased, when we can resolve it
+  // Card identity, for the year / brand / player filters (null when unknown).
+  year: number | null;
+  brand: string | null;
+  player: string | null;
 };
+
+type CardInfo = { year?: number | null; brand?: string | null; player?: string | null } | null | undefined;
+function cardFields(l: CardInfo): Pick<SaleEvent, 'year' | 'brand' | 'player'> {
+  return {
+    year: l?.year ?? null,
+    brand: l?.brand?.trim() || null,
+    player: l?.player?.trim() || null,
+  };
+}
 
 type BidEvent = {
   date: string;
@@ -46,6 +59,8 @@ const RANGES: { key: DateRange; label: string; months: number | null }[] = [
   { key: 'year', label: 'Past year', months: 12 },
   { key: 'all', label: 'All time', months: null },
 ];
+
+const FILTER_STYLE: React.CSSProperties = { padding: '6px 14px', fontSize: 13, fontWeight: 700, border: '1.5px solid var(--plum)', borderRadius: 100, background: 'var(--cream)', color: 'var(--plum)', fontFamily: 'var(--font-body)', cursor: 'pointer' };
 
 function fmtMoney(n: number): string {
   return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
@@ -99,6 +114,11 @@ export default function SalesMetricsPage() {
   const [bidderRecords, setBidderRecords] = useState<BidderRecord[]>([]);
   const [range, setRange] = useState<DateRange>('6month');
   const [drill, setDrill] = useState<Drill | null>(null);
+  // Card filters: narrow sales to e.g. every 1970 Topps card sold.
+  const [yearFilter, setYearFilter] = useState('');
+  const [brandFilter, setBrandFilter] = useState('');
+  const [playerFilter, setPlayerFilter] = useState('');
+  const cardFilterActive = !!(yearFilter || brandFilter || playerFilter.trim());
 
   useEffect(() => {
     const supabase = createClient();
@@ -120,7 +140,7 @@ export default function SalesMetricsPage() {
           .eq('user_id', user.id)
           .eq('status', 'sold'),
         supabase.from('historical_transactions')
-          .select('occurred_at, created_at, amount, cost, channel, engagement_type, bidder_id, bidder_name')
+          .select('occurred_at, created_at, amount, cost, channel, engagement_type, bidder_id, bidder_name, year, brand, card_number, player')
           .eq('user_id', user.id),
         supabase.from('fb_auction_bid_events')
           .select('lot_id, bidder_id, bidder_name, bidder_fb_handle, created_at')
@@ -169,6 +189,7 @@ export default function SalesMetricsPage() {
             buyerKey,
             buyerName: l.bidder_name,
             itemLabel: shortItemLabel(l.listing),
+            ...cardFields(l.listing),
           });
         }
       }
@@ -188,6 +209,7 @@ export default function SalesMetricsPage() {
             buyerKey,
             buyerName: it.claim_buyer_name,
             itemLabel: shortItemLabel(it.listing),
+            ...cardFields(it.listing),
           });
         }
       }
@@ -206,11 +228,12 @@ export default function SalesMetricsPage() {
           buyerKey: null,
           buyerName: null,
           itemLabel: shortItemLabel(row),
+          ...cardFields(row),
         });
       }
       // Imported historical transactions feed both revenue (won only) and the
       // bidder-activity charts (any engagement counts).
-      type HistRow = { occurred_at: string | null; created_at: string; amount: number | null; cost: number | null; channel: string | null; engagement_type: 'won' | 'bid' | 'tag_request'; bidder_id: string | null; bidder_name: string | null };
+      type HistRow = { occurred_at: string | null; created_at: string; amount: number | null; cost: number | null; channel: string | null; engagement_type: 'won' | 'bid' | 'tag_request'; bidder_id: string | null; bidder_name: string | null; year: number | null; brand: string | null; card_number: string | null; player: string | null };
       let histSeq = 0;
       for (const h of (historicalRes.data || []) as HistRow[]) {
         const date = h.occurred_at ? `${h.occurred_at}T00:00:00Z` : h.created_at;
@@ -224,7 +247,8 @@ export default function SalesMetricsPage() {
             cost: h.cost ?? 0,
             buyerKey,
             buyerName: h.bidder_name,
-            itemLabel: null,
+            itemLabel: shortItemLabel(h),
+            ...cardFields(h),
           });
         }
         if (buyerKey) bids.push({ date, bidderKey: buyerKey });
@@ -258,10 +282,34 @@ export default function SalesMetricsPage() {
     return Date.now() - cfg.months * 30 * 24 * 60 * 60 * 1000;
   }, [range]);
 
+  // Year / brand options come from the sales themselves, so only values you
+  // have actually sold appear. Brands are matched case-insensitively.
+  const yearOptions = useMemo(() => {
+    const ys = new Set<number>();
+    for (const e of events) if (e.year) ys.add(e.year);
+    return Array.from(ys).sort((a, b) => a - b);
+  }, [events]);
+  const brandOptions = useMemo(() => {
+    const byLower = new Map<string, string>();
+    for (const e of events) {
+      if (!e.brand) continue;
+      if (yearFilter && String(e.year) !== yearFilter) continue;
+      const k = e.brand.toLowerCase();
+      if (!byLower.has(k)) byLower.set(k, e.brand);
+    }
+    return Array.from(byLower.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  }, [events, yearFilter]);
+
   const filteredEvents = useMemo(() => {
-    if (cutoffTs === null) return events;
-    return events.filter(e => new Date(e.date).getTime() >= cutoffTs);
-  }, [events, cutoffTs]);
+    const player = playerFilter.trim().toLowerCase();
+    return events.filter(e => {
+      if (cutoffTs !== null && new Date(e.date).getTime() < cutoffTs) return false;
+      if (yearFilter && String(e.year) !== yearFilter) return false;
+      if (brandFilter && (e.brand || '').toLowerCase() !== brandFilter) return false;
+      if (player && !(e.player || '').toLowerCase().includes(player)) return false;
+      return true;
+    });
+  }, [events, cutoffTs, yearFilter, brandFilter, playerFilter]);
 
   const filteredBids = useMemo(() => {
     if (cutoffTs === null) return bidEvents;
@@ -275,18 +323,19 @@ export default function SalesMetricsPage() {
 
   // KPI rollups
   const kpis = useMemo(() => {
-    let revenue = 0, cost = 0, auctionRev = 0, claimRev = 0, marketRev = 0;
+    let revenue = 0, cost = 0, auctionRev = 0, claimRev = 0, marketRev = 0, missingCost = 0;
     const buyers = new Set<string>();
     for (const e of filteredEvents) {
       revenue += e.revenue;
       cost += e.cost;
+      if (!e.cost) missingCost += 1;
       if (e.source === 'auction') auctionRev += e.revenue;
       else if (e.source === 'claim') claimRev += e.revenue;
       else marketRev += e.revenue;
       if (e.buyerKey) buyers.add(e.buyerKey);
     }
     const profit = revenue - cost;
-    return { revenue, cost, profit, auctionRev, claimRev, marketRev, uniqueBuyers: buyers.size, sales: filteredEvents.length };
+    return { revenue, cost, profit, auctionRev, claimRev, marketRev, missingCost, uniqueBuyers: buyers.size, sales: filteredEvents.length };
   }, [filteredEvents]);
 
   // Monthly buckets — for the current range plus a previous matching window
@@ -400,7 +449,7 @@ export default function SalesMetricsPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
           <span className="eyebrow" style={{ fontSize: 12, color: 'var(--orange)', fontWeight: 700 }}>★ Range ★</span>
           <select value={range} onChange={e => setRange(e.target.value as DateRange)}
-            style={{ padding: '6px 14px', fontSize: 13, fontWeight: 700, border: '1.5px solid var(--plum)', borderRadius: 100, background: 'var(--cream)', color: 'var(--plum)', fontFamily: 'var(--font-body)', cursor: 'pointer' }}>
+            style={FILTER_STYLE}>
             {RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
           </select>
           <button type="button" onClick={() => setDrill({ kind: 'bidders', title: 'Unique bidders' })}
@@ -412,11 +461,37 @@ export default function SalesMetricsPage() {
           </span>
         </div>
 
+        {/* Card filters — narrow every sales number below to one set / player */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
+          <span className="eyebrow" style={{ fontSize: 12, color: 'var(--orange)', fontWeight: 700 }}>★ Cards ★</span>
+          <select aria-label="Year" value={yearFilter} onChange={e => { setYearFilter(e.target.value); setBrandFilter(''); }} style={FILTER_STYLE}>
+            <option value="">All years</option>
+            {yearOptions.map(y => <option key={y} value={String(y)}>{y}</option>)}
+          </select>
+          <select aria-label="Brand" value={brandFilter} onChange={e => setBrandFilter(e.target.value)} style={FILTER_STYLE}>
+            <option value="">All brands</option>
+            {brandOptions.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+          <input aria-label="Player" type="search" placeholder="Player…" value={playerFilter}
+            onChange={e => setPlayerFilter(e.target.value)}
+            style={{ ...FILTER_STYLE, cursor: 'text', fontWeight: 600, minWidth: 180 }} />
+          {cardFilterActive && (
+            <button type="button" className="btn btn-ghost btn-sm"
+              onClick={() => { setYearFilter(''); setBrandFilter(''); setPlayerFilter(''); }}>✕ Clear</button>
+          )}
+          {cardFilterActive && range !== 'all' && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRange('all')}
+              title="Card filters are combined with the date range">Showing {RANGES.find(r => r.key === range)?.label.toLowerCase()} · see all time</button>
+          )}
+        </div>
+
         {/* KPI cards — click any card to drill into the underlying transactions */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 22 }}>
           <Kpi label="Revenue" value={fmtMoneyLong(kpis.revenue)} accent
             onClick={() => setDrill({ kind: 'sales', title: 'Revenue — all transactions', events: filteredEvents, showProfit: false })} />
-          <Kpi label="Profit" value={fmtMoneyLong(kpis.profit)} sub={kpis.cost > 0 ? `${fmtMoney(kpis.cost)} cost` : 'no cost data'}
+          <Kpi label="Cost" value={fmtMoneyLong(kpis.cost)} sub={kpis.missingCost > 0 ? `${kpis.missingCost} sale${kpis.missingCost === 1 ? '' : 's'} missing cost` : undefined}
+            onClick={() => setDrill({ kind: 'sales', title: 'Cost vs. sale price', events: filteredEvents, showProfit: true })} />
+          <Kpi label="Profit" value={fmtMoneyLong(kpis.profit)} sub={kpis.revenue > 0 ? `${((kpis.profit / kpis.revenue) * 100).toFixed(1)}% margin` : 'no sales'}
             onClick={() => setDrill({ kind: 'sales', title: 'Profit — all transactions', events: filteredEvents, showProfit: true })} />
           <Kpi label="Auction $" value={fmtMoney(kpis.auctionRev)}
             onClick={() => setDrill({ kind: 'sales', title: 'Auction transactions', events: filteredEvents.filter(e => e.source === 'auction'), showProfit: false })} />
@@ -484,6 +559,7 @@ export default function SalesMetricsPage() {
         <section className="panel-bordered" style={{ padding: '20px 22px', marginBottom: 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
             <div className="display" style={{ fontSize: 18, color: 'var(--plum)', flex: 1 }}>Bidder activity</div>
+            {cardFilterActive && <span style={{ fontSize: 11, color: 'var(--ink-mute)', fontStyle: 'italic' }}>card filters don&apos;t apply here</span>}
             <button type="button" onClick={() => setDrill({ kind: 'bidders', title: 'Unique bidders' })}
               className="btn btn-ghost btn-sm">View bidders →</button>
           </div>
@@ -606,7 +682,7 @@ function DrillOverlay({ drill, buyers, bidders, onClose, onSelectBuyer }: {
     <div onClick={onClose}
       style={{ position: 'fixed', inset: 0, background: 'rgba(63, 27, 56, 0.55)', zIndex: 100, display: 'grid', placeItems: 'center', padding: 20 }}>
       <div onClick={e => e.stopPropagation()} className="panel-bordered"
-        style={{ background: 'var(--cream)', maxWidth: 720, width: '100%', maxHeight: '82vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        style={{ background: 'var(--cream)', maxWidth: 860, width: '100%', maxHeight: '82vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '14px 18px', borderBottom: '2px solid var(--plum)', display: 'flex', alignItems: 'center', gap: 10 }}>
           <div className="display" style={{ fontSize: 17, color: 'var(--plum)', flex: 1 }}>{drill.title}</div>
           <button onClick={onClose} className="btn btn-ghost btn-sm">✕ Close</button>
@@ -626,6 +702,7 @@ function SalesTable({ events, showProfit }: { events: SaleEvent[]; showProfit: b
   const rows = [...events].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   const totalRev = rows.reduce((s, e) => s + e.revenue, 0);
   const totalProfit = rows.reduce((s, e) => s + (e.revenue - e.cost), 0);
+  const totalCost = rows.reduce((s, e) => s + e.cost, 0);
   const th: React.CSSProperties = { padding: '8px 14px', textAlign: 'left', position: 'sticky', top: 0 };
   return (
     <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -636,6 +713,7 @@ function SalesTable({ events, showProfit }: { events: SaleEvent[]; showProfit: b
           <th style={th}>Item</th>
           <th style={th}>Buyer</th>
           <th style={{ ...th, textAlign: 'right' }}>Revenue</th>
+          {showProfit && <th style={{ ...th, textAlign: 'right' }}>Cost</th>}
           {showProfit && <th style={{ ...th, textAlign: 'right' }}>Profit</th>}
         </tr>
       </thead>
@@ -648,6 +726,11 @@ function SalesTable({ events, showProfit }: { events: SaleEvent[]; showProfit: b
             <td style={{ padding: '7px 14px' }}>{e.buyerName || <span style={{ color: 'var(--ink-mute)' }}>—</span>}</td>
             <td className="mono" style={{ padding: '7px 14px', textAlign: 'right', color: 'var(--orange)', fontWeight: 700 }}>{fmtMoneyLong(e.revenue)}</td>
             {showProfit && (
+              <td className="mono" style={{ padding: '7px 14px', textAlign: 'right', color: 'var(--ink-soft)' }}>
+                {e.cost > 0 ? fmtMoneyLong(e.cost) : <span style={{ color: 'var(--ink-mute)' }}>—</span>}
+              </td>
+            )}
+            {showProfit && (
               <td className="mono" style={{ padding: '7px 14px', textAlign: 'right', fontWeight: 700, color: (e.revenue - e.cost) >= 0 ? 'var(--teal)' : 'var(--rust)' }}>
                 {e.cost > 0 ? fmtMoneyLong(e.revenue - e.cost) : <span title="No cost recorded — profit assumes $0 cost" style={{ color: 'var(--ink-mute)' }}>{fmtMoneyLong(e.revenue)}*</span>}
               </td>
@@ -659,6 +742,7 @@ function SalesTable({ events, showProfit }: { events: SaleEvent[]; showProfit: b
         <tr style={{ borderTop: '2px solid var(--plum)', background: 'var(--paper)' }}>
           <td colSpan={4} style={{ padding: '9px 14px', fontWeight: 700, fontSize: 12, color: 'var(--plum)' }}>{rows.length} transaction{rows.length === 1 ? '' : 's'}</td>
           <td className="mono" style={{ padding: '9px 14px', textAlign: 'right', fontWeight: 700, color: 'var(--orange)' }}>{fmtMoneyLong(totalRev)}</td>
+          {showProfit && <td className="mono" style={{ padding: '9px 14px', textAlign: 'right', fontWeight: 700, color: 'var(--ink-soft)' }}>{fmtMoneyLong(totalCost)}</td>}
           {showProfit && <td className="mono" style={{ padding: '9px 14px', textAlign: 'right', fontWeight: 700, color: 'var(--teal)' }}>{fmtMoneyLong(totalProfit)}</td>}
         </tr>
       </tfoot>
