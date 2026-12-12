@@ -322,7 +322,9 @@ export function buildImportPlan(
       (currentTarget === null || Math.abs(currentTarget - csv.targetPrice) >= 0.005)
       ? csv.targetPrice : null;
     const withTarget = { ...base, rowIndex: i, currentValue, currentTarget, newTarget };
-    if (csv.value === null || csv.value <= 0) {
+    // $0.00 is a real value (e.g. commons repriced to zero); only a blank or
+    // negative cell means "no value — leave the card alone".
+    if (csv.value === null || csv.value < 0) {
       return { ...withTarget, newValue: null, status: newTarget !== null ? 'target' : 'no-value' };
     }
     const unchanged = currentValue !== null && Math.abs(currentValue - csv.value) < 0.005;
