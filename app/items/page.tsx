@@ -18,7 +18,7 @@ import { pruneCardImages } from '@/lib/image-cleanup';
 import { ITEMS_SLUG } from '@/lib/itemsSource';
 import {
   GRADING_COMPANIES, ITEM_TYPES, NUMERIC_GRADES, autoSlashDate, displayToIso, emptyItem, isoToDisplay,
-  itemTotals, parseItemRows, sortedIds, withValuePoint,
+  itemTotals, parseItemRows, planReplaceImport, sortedIds, withValuePoint,
   type CollectionItem, type Condition, type ItemDraft, type ItemType, type ParsedItem, type SortKey, type SortState,
 } from '@/lib/collectionItems';
 
@@ -36,29 +36,45 @@ const tone = (n: number) => (n > 0.5 ? 'var(--teal)' : n < -0.5 ? 'var(--rust)' 
 
 const EMPTY_CARD = { year: null, brand: null, card_number: null, player: null, grade: null, grading_company: null, raw_grade: null };
 
-type Col = { key: SortKey | null; label: string; right?: boolean; minWidth?: number };
+// Columns after the frozen Type and Player blocks, in display order.
+type Col = { key: SortKey | null; label: string; right?: boolean; center?: boolean };
 const COLUMNS: Col[] = [
-  { key: 'item_type', label: 'Type' }, { key: 'first_name', label: 'First' }, { key: 'last_name', label: 'Last' },
-  { key: 'year', label: 'Year' }, { key: 'brand', label: 'Brand' }, { key: 'description', label: 'Description', minWidth: 220 },
-  { key: 'tag_number', label: 'Tag #' }, { key: 'condition', label: 'Raw / Graded' }, { key: 'raw_grade', label: 'Raw Grade' },
+  { key: 'tag_number', label: 'Tag #' }, { key: 'year', label: 'Year' }, { key: 'brand', label: 'Brand' },
+  { key: 'condition', label: 'Raw / Graded' }, { key: 'raw_grade', label: 'Raw Grade' },
   { key: 'grading_company', label: 'Grading Co.' }, { key: 'grade', label: 'Grade' },
   { key: 'qty', label: 'Qty', right: true }, { key: 'cost', label: 'Cost ea.', right: true },
   { key: 'invested', label: 'Invested', right: true }, { key: 'value', label: 'Value ea.', right: true },
   { key: 'total', label: 'Total', right: true }, { key: 'gain', label: 'Gain / loss', right: true },
   { key: 'sale_price', label: 'Sale Price', right: true }, { key: 'date_purchased', label: 'Date Purchased' },
-  { key: 'purchased_from', label: 'Purchased From' }, { key: 'notes', label: 'Notes' },
-  { key: null, label: 'Image 1' }, { key: null, label: 'Image 2' }, { key: null, label: 'Sell' }, { key: null, label: '' },
+  { key: 'purchased_from', label: 'Purchased From' },
+  { key: null, label: 'Image 1', center: true }, { key: null, label: 'Image 2', center: true },
+  { key: null, label: 'Sell', center: true }, { key: null, label: '' },
 ];
 
-const cellInput: React.CSSProperties = {
-  width: '100%', boxSizing: 'border-box', padding: '5px 6px', fontSize: 12.5,
-  border: '1px solid transparent', borderRadius: 4, background: 'transparent',
-  color: 'var(--plum)', fontFamily: 'var(--font-body)',
+// The set tables' look: cream bordered inputs, plum/mustard sticky headers,
+// striped rows, and the first columns frozen while the rest scroll.
+const CELL_INPUT: React.CSSProperties = {
+  background: 'var(--cream)', border: '1.5px solid var(--plum)',
+  borderRadius: 6, padding: '3px 7px', fontSize: 12,
+  fontFamily: 'var(--font-body)', color: 'var(--plum)', width: '100%', boxSizing: 'border-box',
 };
-const th: React.CSSProperties = { padding: '8px 8px', textAlign: 'left', whiteSpace: 'nowrap' };
-const thR: React.CSSProperties = { ...th, textAlign: 'right' };
-const tdR: React.CSSProperties = { padding: '5px 8px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: 12.5, whiteSpace: 'nowrap' };
-const td: React.CSSProperties = { padding: '3px 4px', verticalAlign: 'middle' };
+const CELL_SELECT: React.CSSProperties = { ...CELL_INPUT, cursor: 'pointer' };
+const TH_STYLE: React.CSSProperties = {
+  padding: '10px 12px', textAlign: 'left', whiteSpace: 'nowrap',
+  background: 'var(--plum)', color: 'var(--mustard)',
+  fontFamily: 'var(--font-body)', fontSize: 13, fontWeight: 700,
+  letterSpacing: '0.15em', textTransform: 'uppercase',
+  position: 'sticky', top: 0, zIndex: 10,
+};
+const TD: React.CSSProperties = { padding: '6px 8px', verticalAlign: 'top' };
+const TD_NUM: React.CSSProperties = { ...TD, paddingTop: 10, textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--plum)' };
+const FROZEN_W = { type: 104, player: 300 };
+const FROZEN_LEFT = { type: 0, player: FROZEN_W.type };
+const FROZEN_RIGHT_BORDER: React.CSSProperties = { boxShadow: 'inset -2px 0 0 var(--plum)' };
+const thFrozen = (left: number, width: number, extra: React.CSSProperties = {}): React.CSSProperties =>
+  ({ ...TH_STYLE, left, width, minWidth: width, zIndex: 30, ...extra });
+const tdFrozen = (left: number, width: number, bg: string, extra: React.CSSProperties = {}): React.CSSProperties =>
+  ({ ...TD, position: 'sticky', left, width, minWidth: width, background: bg, zIndex: 5, ...extra });
 
 function Kpi({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
   return (
@@ -142,11 +158,11 @@ function ImageCell({ url, label, onUpload, onView }: {
       {url ? (
         <Thumb url={url} width={160} alt={label} title="Click to view"
           onClick={onView}
-          style={{ width: 48, height: 48, borderRadius: 8, border: '2px solid var(--plum)', objectFit: 'cover', cursor: 'pointer' }} />
+          style={{ width: 56, height: 56, borderRadius: 8, border: '2px solid var(--plum)', objectFit: 'cover', cursor: 'pointer' }} />
       ) : (
         <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
           style={{
-            width: 48, height: 48, borderRadius: 8, border: '2px dashed var(--rule)', background: 'var(--paper)',
+            width: 56, height: 56, borderRadius: 8, border: '2px dashed var(--rule)', background: 'var(--paper)',
             color: 'var(--ink-mute)', fontSize: 10, fontWeight: 700,
             cursor: uploading ? 'not-allowed' : 'pointer', opacity: uploading ? 0.5 : 1,
           }}>
@@ -169,7 +185,11 @@ export default function ItemsPage() {
   const [search, setSearch] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [importing, setImporting] = useState<{ items: ParsedItem[]; skipped: number; asOf: string } | null>(null);
+  // A parsed file waiting to be confirmed. `replace` updates the items already
+  // here in place (photos kept) and removes ones the file no longer has.
+  const [importing, setImporting] = useState<{
+    items: ParsedItem[]; skipped: number; columns: string[]; asOf: string; replace: boolean;
+  } | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The item whose market value is being researched, and each item's price
@@ -382,28 +402,105 @@ export default function ItemsPage() {
       const parsed = parseItemRows(await readSpreadsheet(file));
       if (parsed.error) { setImportMsg(parsed.error); return; }
       if (!parsed.items.length) { setImportMsg('No items found in that file.'); return; }
-      setImporting({ items: parsed.items, skipped: parsed.skipped, asOf: new Date().toISOString().slice(0, 10) });
+      setImporting({
+        items: parsed.items, skipped: parsed.skipped, columns: parsed.columns,
+        asOf: new Date().toISOString().slice(0, 10), replace: false,
+      });
     } catch {
       setImportMsg('Couldn’t read that file. Use an .xlsx or a .csv saved from Excel.');
     }
   }
 
+  // What a replace import would do, for the preview and the confirm step.
+  const replacePlan = useMemo(() => (importing?.replace
+    ? planReplaceImport(rows, importing.items, importing.columns, id => !!listingsByItem[id])
+    : null), [importing, rows, listingsByItem]);
+
   async function confirmImport() {
     if (!importing || !userId) return;
-    setBusy(true);
     const at = new Date(`${importing.asOf}T12:00:00.000Z`).toISOString();
-    const payload = importing.items.map((it, i) => ({
+    const supabase = createClient();
+    const newRow = (it: ParsedItem, i: number, base: number) => ({
       user_id: userId, ...it,
       value_history: it.value > 0 ? [{ at, value: it.value }] : [],
-      sort_order: rows.length + i,
-    }));
-    const { data, error: err } = await createClient().from('collection_items').insert(payload).select('*');
-    setBusy(false);
-    if (err) { setImportMsg(friendlyError(err.message)); return; }
-    const added = ((data || []) as any[]).map(toItem);
-    setRows(prev => [...prev, ...added]);
-    setImportMsg(`Imported ${added.length} item${added.length === 1 ? '' : 's'}.`);
-    setImporting(null);
+      sort_order: base + i,
+    });
+
+    if (!importing.replace) {
+      setBusy(true);
+      const payload = importing.items.map((it, i) => newRow(it, i, rows.length));
+      const { data, error: err } = await supabase.from('collection_items').insert(payload).select('*');
+      setBusy(false);
+      if (err) { setImportMsg(friendlyError(err.message)); return; }
+      const added = ((data || []) as any[]).map(toItem);
+      setRows(prev => [...prev, ...added]);
+      setImportMsg(`Imported ${added.length} item${added.length === 1 ? '' : 's'}.`);
+      setImporting(null);
+      return;
+    }
+
+    const plan = replacePlan;
+    if (!plan) return;
+    if (plan.deletes.length && !confirm(
+      `Update ${plan.updates.length} item${plan.updates.length === 1 ? '' : 's'}, add ${plan.inserts.length}, ` +
+      `and delete ${plan.deletes.length} that ${plan.deletes.length === 1 ? 'is' : 'are'} not in the file?` +
+      '\n\nDeleted items lose their photos. This cannot be undone.')) return;
+    setBusy(true);
+    try {
+      // 1. Update matched items in place. Photos, owned and any column the file
+      // doesn't have are left as they are; a changed value gets a price point
+      // dated "Prices as of".
+      const now = new Date().toISOString();
+      const updated: CollectionItem[] = plan.updates.map(({ item, patch }) => {
+        const next = { ...item, ...patch };
+        return { ...next, value_history: withValuePoint(item.value_history, next.value, at), updated_at: now };
+      });
+      for (let i = 0; i < updated.length; i += 200) {
+        const chunk = updated.slice(i, i + 200).map(r => ({
+          id: r.id, user_id: r.user_id, item_type: r.item_type, first_name: r.first_name, last_name: r.last_name,
+          year: r.year, brand: r.brand, description: r.description, qty: r.qty, cost: r.cost, value: r.value,
+          condition: r.condition, raw_grade: r.raw_grade, grading_company: r.grading_company, grade: r.grade,
+          date_purchased: r.date_purchased, purchased_from: r.purchased_from, notes: r.notes,
+          tag_number: r.tag_number, sale_price: r.sale_price, image_1: r.image_1, image_2: r.image_2,
+          owned: r.owned, value_history: r.value_history, sort_order: r.sort_order, updated_at: r.updated_at,
+        }));
+        const { error: err } = await supabase.from('collection_items').upsert(chunk, { onConflict: 'id' });
+        if (err) throw err;
+      }
+      // 2. Add rows the file has that matched nothing.
+      let added: CollectionItem[] = [];
+      if (plan.inserts.length) {
+        const { data, error: err } = await supabase.from('collection_items')
+          .insert(plan.inserts.map((it, i) => newRow(it, i, rows.length))).select('*');
+        if (err) throw err;
+        added = ((data || []) as any[]).map(toItem);
+      }
+      // 3. Only once the file is in, remove items it no longer has.
+      const gone = plan.deletes.map(d => d.id);
+      for (let i = 0; i < gone.length; i += 100) {
+        const { error: err } = await supabase.from('collection_items').delete().in('id', gone.slice(i, i + 100));
+        if (err) throw err;
+      }
+      if (plan.deletes.length) {
+        await pruneCardImages(supabase, userId, plan.deletes.flatMap(d => [d.image_1, d.image_2]));
+      }
+      const byId = new Map(updated.map(u => [u.id, u]));
+      const goneSet = new Set(gone);
+      setRows(prev => [...prev.filter(r => !goneSet.has(r.id)).map(r => byId.get(r.id) ?? r), ...added]);
+      for (const id of gone) dirty.current.delete(id);
+      setOrder(null); setSort(null);
+      setImportMsg(
+        `Updated ${updated.length}, added ${added.length}, removed ${gone.length}` +
+        (plan.keptLinked.length ? `; kept ${plan.keptLinked.length} linked to a listing.` : '.') +
+        ' Photos on updated items were kept.');
+      setImporting(null);
+      loadTrends();
+    } catch (e) {
+      setImportMsg(friendlyError((e as { message?: string })?.message || 'Import failed') +
+        ' — nothing after the failed step was changed; reload to see the current state.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function exportCsv() {
@@ -486,34 +583,58 @@ export default function ItemsPage() {
 
   const pill = (id: 'all' | ItemType, label: string) => (
     <button key={id} type="button" onClick={() => setTypeFilter(id)}
-      className={`btn btn-sm ${typeFilter === id ? 'btn-primary' : 'btn-outline'}`}>
+      className={`btn btn-sm ${typeFilter === id ? 'btn-primary' : 'btn-ghost'}`}>
       {label} <span style={{ opacity: 0.7 }}>({counts[id] || 0})</span>
     </button>
   );
+  const sortButton = (key: SortKey, label: string) => {
+    const active = sort?.key === key;
+    return (
+      <button type="button" onClick={() => clickHeader(key)} title={`Sort by ${label}`}
+        aria-sort={active ? (sort!.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+        style={{ color: 'inherit', textDecoration: 'underline', textDecorationStyle: 'dotted', textUnderlineOffset: 3, fontWeight: active ? 900 : 700, letterSpacing: 'inherit', textTransform: 'inherit', font: 'inherit', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}>
+        {label} {active ? (sort!.dir === 'asc' ? '↑' : '↓') : ''}
+      </button>
+    );
+  };
+  const filtered = typeFilter !== 'all' || ownedFilter !== 'all' || !!search;
 
   return (
     <div style={{ minHeight: '100vh' }}>
-      <header style={{ position: 'sticky', top: 0, zIndex: 50, background: 'rgba(248,236,208,0.96)', backdropFilter: 'blur(8px)', borderBottom: '3px solid var(--plum)' }}>
-        <div style={{ maxWidth: 1280, margin: '0 auto', padding: '10px 28px', display: 'flex', alignItems: 'center', gap: 20 }}>
-          <Link href="/home" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none' }}>
+      <header style={{
+        position: 'sticky', top: 0, zIndex: 50,
+        background: 'rgba(248, 236, 208, 0.94)',
+        backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+        borderBottom: '3px solid var(--plum)',
+      }}>
+        <div style={{ maxWidth: 1600, margin: '0 auto', padding: '10px 28px', display: 'flex', alignItems: 'center', gap: 20 }}>
+          <Link href="/home" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', flexShrink: 0 }}>
             <SCLogo size={40} />
             <div style={{ lineHeight: 0.95 }}>
               <div className="wordmark" style={{ fontSize: 20, color: 'var(--orange)' }}>Sports</div>
               <div className="display" style={{ fontSize: 12, color: 'var(--plum)', letterSpacing: '0.04em' }}>COLLECTIVE</div>
             </div>
           </Link>
-          <div className="eyebrow" style={{ fontSize: 11, color: 'var(--orange)' }}>★ 📦 Singles &amp; Items ★</div>
-          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-            <Link href="/collection-value" className="btn btn-outline btn-sm">📈 Value tracker</Link>
-            <Link href="/home" className="btn btn-outline btn-sm">← Home</Link>
+          <Link href="/home" className="btn btn-outline btn-sm" style={{ flexShrink: 0 }}>← Home</Link>
+          <div className="display" style={{ fontSize: 17, color: 'var(--plum)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Singles &amp; Items
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
+            <button type="button" className="btn btn-sm btn-outline" onClick={exportCsv} disabled={!rows.length}>Export CSV</button>
+            <button type="button" className="btn btn-sm btn-outline" onClick={() => fileRef.current?.click()}
+              title="Add items from a spreadsheet, or re-import it to update values and quantities">
+              Import Excel / CSV
+            </button>
+            <Link href="/collection-value" className="btn btn-sm btn-outline">📈 Value tracker</Link>
+          </div>
+          <input ref={fileRef} type="file" accept=".xlsx,.csv,text/csv" onChange={onFile} style={{ display: 'none' }} />
         </div>
       </header>
 
-      <div style={{ maxWidth: 1600, margin: '0 auto', padding: '28px 28px 80px' }}>
+      <div style={{ maxWidth: 1600, margin: '0 auto', padding: '28px 28px 80px', display: 'flex', flexDirection: 'column', gap: 20 }}>
         {error ? <p style={{ color: 'var(--rust)' }}>{error}</p> : (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12, marginBottom: 20 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
               <Kpi label="Line items" value={counted.length.toLocaleString()} sub={`${totals.units.toLocaleString()} total units`} />
               <Kpi label="Total invested" value={money(totals.invested)} />
               <Kpi label="Estimated value" value={money(totals.worth)} />
@@ -521,95 +642,126 @@ export default function ItemsPage() {
                 sub={totals.invested ? `${gain >= 0 ? '+' : '−'}${Math.abs((gain / totals.invested) * 100).toFixed(1)}% on cost` : undefined} />
             </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
-              {pill('all', 'All')}
-              {ITEM_TYPES.map(t => pill(t.value, t.label + 's'))}
-              <select value={ownedFilter} onChange={e => setOwnedFilter(e.target.value as 'all' | 'owned' | 'gone')}
-                style={{ padding: '6px 12px', border: '1.5px solid var(--plum)', borderRadius: 100, background: 'var(--cream)', color: 'var(--plum)', fontSize: 12.5, fontWeight: 600 }}>
-                <option value="all">Owned &amp; listed / sold</option>
-                <option value="owned">Owned only</option>
-                <option value="gone">Listed / sold only</option>
-              </select>
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 Search name, brand, description…"
-                style={{ padding: '6px 12px', minWidth: 220, border: '1.5px solid var(--plum)', borderRadius: 100, background: 'var(--cream)', color: 'var(--plum)', fontSize: 12.5 }} />
-              <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => fileRef.current?.click()}>⇪ Import Excel / CSV</button>
-                <button type="button" className="btn btn-outline btn-sm" onClick={exportCsv} disabled={!rows.length}>⇩ Export CSV</button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={addItem} disabled={adding}>+ Add item</button>
+            {/* Controls */}
+            <div className="panel-bordered" style={{ padding: '14px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {pill('all', 'All')}
+                {ITEM_TYPES.map(t => pill(t.value, t.label + 's'))}
               </div>
-              <input ref={fileRef} type="file" accept=".xlsx,.csv,text/csv" onChange={onFile} style={{ display: 'none' }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-mute)', fontWeight: 700 }}>{shown.length} rows</span>
+                <select value={ownedFilter} onChange={e => setOwnedFilter(e.target.value as 'all' | 'owned' | 'gone')}
+                  style={{ ...CELL_SELECT, width: 'auto', padding: '5px 10px' }}>
+                  <option value="all">Owned &amp; listed / sold</option>
+                  <option value="owned">Owned only</option>
+                  <option value="gone">Listed / sold only</option>
+                </select>
+                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 Search name, brand, description…"
+                  style={{ ...CELL_INPUT, width: 240, padding: '5px 10px' }} />
+                <Link href="/items/view" className="btn btn-sm btn-outline">View Inventory</Link>
+              </div>
             </div>
 
-            {saveError && <p style={{ color: 'var(--rust)', fontSize: 12.5, margin: '0 0 10px' }}>Couldn’t save: {saveError}</p>}
-            {importMsg && <p style={{ color: 'var(--ink-soft)', fontSize: 12.5, margin: '0 0 10px' }}>{importMsg}</p>}
+            {saveError && <p style={{ color: 'var(--rust)', fontSize: 12.5, margin: 0 }}>Couldn’t save: {saveError}</p>}
+            {importMsg && <p style={{ color: 'var(--ink-soft)', fontSize: 12.5, margin: 0 }}>{importMsg}</p>}
 
             {importing && (
-              <div className="panel-bordered" style={{ padding: '14px 18px', marginBottom: 14, background: 'var(--paper)' }}>
-                <div style={{ fontWeight: 700, color: 'var(--plum)', marginBottom: 6 }}>
-                  Ready to import {importing.items.length} item{importing.items.length === 1 ? '' : 's'}
-                  {importing.skipped > 0 && <span style={{ fontWeight: 400, color: 'var(--ink-mute)' }}> ({importing.skipped} blank row{importing.skipped === 1 ? '' : 's'} skipped)</span>}
+              <div className="panel-bordered" style={{ padding: '16px 22px', background: 'var(--paper)' }}>
+                <div className="display" style={{ fontSize: 16, color: 'var(--plum)', marginBottom: 6 }}>
+                  {importing.items.length} item{importing.items.length === 1 ? '' : 's'} in this file
+                  {importing.skipped > 0 && <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)' }}> · {importing.skipped} blank row{importing.skipped === 1 ? '' : 's'} skipped</span>}
                 </div>
-                <div style={{ fontSize: 12.5, color: 'var(--ink-soft)', marginBottom: 10 }}>
-                  Cost and Estimate Value are read per unit; the Total columns are recalculated. A grade written in the description
-                  (“PSA 7”) is read as graded unless the file has its own grade columns. The estimate values are recorded as your
-                  price on this date, which is what the Value tracker uses to look back — set it to when the figures were true.
+                <div style={{ display: 'grid', gap: 8, margin: '10px 0 12px' }}>
+                  {[
+                    { replace: false, title: 'Add to my items', hint: 'Every row in the file becomes a new item. Nothing already here changes.' },
+                    { replace: true, title: 'Replace my items with this file', hint: 'Updates the items you already have in place — values, quantities and the other columns in the file — and keeps their photos. Rows that match nothing are added; items no longer in the file are deleted, except ones linked to a listing.' },
+                  ].map(o => (
+                    <label key={String(o.replace)} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer',
+                      padding: '10px 12px', borderRadius: 8, border: `1.5px solid ${importing.replace === o.replace ? 'var(--plum)' : 'var(--rule)'}`,
+                      background: importing.replace === o.replace ? 'var(--cream)' : 'transparent' }}>
+                      <input type="radio" name="import-mode" checked={importing.replace === o.replace}
+                        onChange={() => setImporting({ ...importing, replace: o.replace })}
+                        style={{ marginTop: 3, accentColor: 'var(--plum)' }} />
+                      <span>
+                        <span style={{ fontWeight: 700, color: 'var(--plum)', fontSize: 13 }}>{o.title}</span>
+                        <span style={{ display: 'block', fontSize: 12, color: 'var(--ink-soft)', marginTop: 2 }}>{o.hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {replacePlan && (
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--plum)', marginBottom: 10, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                    <span>✎ {replacePlan.updates.length} updated (photos kept)</span>
+                    <span>＋ {replacePlan.inserts.length} new</span>
+                    <span style={{ color: replacePlan.deletes.length ? 'var(--rust)' : undefined }}>✕ {replacePlan.deletes.length} removed</span>
+                    {replacePlan.keptLinked.length > 0 && <span>🔗 {replacePlan.keptLinked.length} kept (linked to a listing)</span>}
+                  </div>
+                )}
+                <div style={{ fontSize: 12, color: 'var(--ink-soft)', marginBottom: 10 }}>
+                  Cost and Estimate Value are read per unit; the Total columns are recalculated. Rows are matched to your items by
+                  Tag #, then by name, year, brand and description. A grade written in the description (“PSA 7”) is read as graded
+                  unless the file has its own grade columns. Changed values are recorded as your price on the date below, which is
+                  what the Value tracker uses to look back.
                 </div>
                 <label style={{ fontSize: 12.5, color: 'var(--plum)', fontWeight: 600 }}>
                   Prices as of{' '}
                   <input type="date" value={importing.asOf} max={new Date().toISOString().slice(0, 10)}
                     onChange={e => setImporting({ ...importing, asOf: e.target.value })}
-                    style={{ padding: '4px 8px', border: '1.5px solid var(--plum)', borderRadius: 6, background: 'var(--cream)' }} />
+                    style={{ ...CELL_INPUT, width: 'auto' }} />
                 </label>
                 <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                   <button type="button" className="btn btn-primary btn-sm" onClick={confirmImport} disabled={busy || !importing.asOf}>
-                    {busy ? 'Importing…' : 'Import'}
+                    {busy ? 'Importing…' : importing.replace ? 'Replace items' : 'Import'}
                   </button>
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => setImporting(null)} disabled={busy}>Cancel</button>
                 </div>
               </div>
             )}
 
-            <div className="panel" style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 2100 }}>
-                <thead style={{ background: 'var(--plum)', color: 'var(--mustard)', fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+            {rows.length === 0 ? (
+              <div className="panel-bordered" style={{ padding: '48px 32px', textAlign: 'center', borderStyle: 'dashed' }}>
+                <div className="display" style={{ fontSize: 20, color: 'var(--plum)', marginBottom: 8 }}>No items yet</div>
+                <p style={{ color: 'var(--ink-soft)', fontSize: 14, margin: '0 0 14px' }}>
+                  Add an item, or import the spreadsheet you already keep.
+                </p>
+                <button type="button" className="btn btn-primary btn-sm" onClick={addItem} disabled={adding}>+ Add item</button>
+              </div>
+            ) : (
+            <section className="panel-bordered" style={{ overflow: 'hidden', padding: 0 }}>
+              <div style={{ maxHeight: '70vh', overflowY: 'auto', overflowX: 'auto' }}>
+              <table style={{ minWidth: '100%', borderCollapse: 'collapse' }}>
+                <thead>
                   <tr>
-                    {COLUMNS.map((c, i) => {
-                      const key = c.key;
-                      if (!key) return <th key={`${c.label}-${i}`} style={{ ...th, textAlign: c.label === 'Sell' ? 'center' : 'left' }}>{c.label}</th>;
-                      const active = sort?.key === key;
-                      return (
-                        <th key={key} style={{ ...(c.right ? thR : th), minWidth: c.minWidth, cursor: 'pointer', userSelect: 'none' }}
-                          onClick={() => clickHeader(key)}
-                          aria-sort={active ? (sort!.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                          title={`Sort by ${c.label}`}>
-                          {c.label}
-                          <span style={{ marginLeft: 4, opacity: active ? 1 : 0.35, fontSize: 9 }}>
-                            {active ? (sort!.dir === 'asc' ? '▲' : '▼') : '↕'}
-                          </span>
-                        </th>
-                      );
-                    })}
+                    <th style={thFrozen(FROZEN_LEFT.type, FROZEN_W.type)}>{sortButton('item_type', 'Type')}</th>
+                    <th style={thFrozen(FROZEN_LEFT.player, FROZEN_W.player, FROZEN_RIGHT_BORDER)}>
+                      {sortButton('last_name', 'Player')} <span style={{ opacity: 0.5 }}>/</span> {sortButton('description', 'Desc.')}
+                    </th>
+                    {COLUMNS.map((c, i) => (
+                      <th key={`${c.label}-${i}`} style={{ ...TH_STYLE, textAlign: c.right ? 'right' : c.center ? 'center' : 'left' }}>
+                        {c.key ? sortButton(c.key, c.label) : c.label}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
                   {shown.length === 0 && (
-                    <tr><td colSpan={COLUMNS.length} style={{ padding: '28px 18px', textAlign: 'center', color: 'var(--ink-soft)', fontSize: 13 }}>
-                      {rows.length === 0
-                        ? 'Nothing here yet. Add an item, or import the spreadsheet you already keep.'
-                        : 'No items match that filter.'}
+                    <tr><td colSpan={COLUMNS.length + 2} style={{ padding: '28px 18px', textAlign: 'center', color: 'var(--ink-soft)', fontSize: 13, background: 'var(--cream)' }}>
+                      No items match that filter.
                     </td></tr>
                   )}
-                  {shown.map(r => {
+                  {shown.map((r, i) => {
                     const t = itemTotals(r);
                     const graded = r.condition === 'graded';
-                    const text = (key: 'first_name' | 'last_name' | 'brand' | 'description' | 'tag_number' | 'notes' | 'purchased_from', width?: number, max?: number, placeholder?: string) => (
-                      <input value={r[key] ?? ''} style={{ ...cellInput, width }} maxLength={max} placeholder={placeholder}
+                    const rowBg = i % 2 === 0 ? 'var(--cream)' : 'var(--paper)';
+                    const text = (key: 'first_name' | 'last_name' | 'brand' | 'description' | 'tag_number' | 'notes' | 'purchased_from', width?: number | string, max?: number, placeholder?: string, extra?: React.CSSProperties) => (
+                      <input value={r[key] ?? ''} style={{ ...CELL_INPUT, width, ...extra }} maxLength={max} placeholder={placeholder}
+                        title={r[key] || undefined}
                         onChange={e => edit(r.id, { [key]: e.target.value || null })} onBlur={() => persist(r.id)} />
                     );
                     const num = (key: 'year' | 'qty' | 'cost' | 'value' | 'sale_price', w: number, step: string, placeholder?: string) => (
                       <input type="number" step={step} min={0} placeholder={placeholder}
                         value={r[key] ? r[key] as number : ''}
-                        style={{ ...cellInput, width: w, textAlign: key === 'year' ? 'left' : 'right', fontFamily: 'var(--font-mono)' }}
+                        style={{ ...CELL_INPUT, width: w, textAlign: key === 'year' ? 'left' : 'right', fontFamily: 'var(--font-mono)' }}
                         onChange={e => {
                           const raw = e.target.value;
                           if (key === 'year') edit(r.id, { year: raw ? Number(raw) : null });
@@ -623,7 +775,7 @@ export default function ItemsPage() {
                     // options (an imported "BVG"), so it never silently blanks.
                     const select = (value: string | null, options: readonly string[], onPick: (v: string) => void, opts: { width: number; disabled?: boolean }) => (
                       <select value={value ?? ''} disabled={opts.disabled}
-                        style={{ ...cellInput, width: opts.width, opacity: opts.disabled ? 0.4 : 1 }}
+                        style={{ ...CELL_SELECT, width: opts.width, opacity: opts.disabled ? 0.35 : 1, cursor: opts.disabled ? 'not-allowed' : 'pointer' }}
                         onChange={e => onPick(e.target.value)}>
                         <option value="" />
                         {value && !options.includes(value) && <option value={value}>{value}</option>}
@@ -633,35 +785,40 @@ export default function ItemsPage() {
                     const linked = listingsByItem[r.id];
                     const tr = trends[cardValueKey(descriptorForItem(r))];
                     return (
-                      <tr key={r.id} style={{ borderTop: '1px solid var(--rule)', opacity: r.owned ? 1 : 0.6 }}>
-                        <td style={td}>
-                          <select value={r.item_type} style={{ ...cellInput, width: 78 }}
+                      <tr key={r.id} style={{ borderTop: '1.5px solid var(--cream-warm)', background: rowBg, opacity: r.owned ? 1 : 0.6 }}>
+                        <td style={tdFrozen(FROZEN_LEFT.type, FROZEN_W.type, rowBg)}>
+                          <select value={r.item_type} style={{ ...CELL_SELECT, width: 86 }}
                             onChange={e => commit(r.id, { item_type: e.target.value as ItemType })}>
                             {ITEM_TYPES.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                           </select>
                         </td>
-                        <td style={td}>{text('first_name', 90)}</td>
-                        <td style={td}>{text('last_name', 110)}</td>
-                        <td style={td}>{num('year', 64, '1')}</td>
-                        <td style={td}>{text('brand', 120)}</td>
-                        <td style={td}>{text('description')}</td>
-                        <td style={td}>{text('tag_number', 70)}</td>
-                        <td style={td}>
-                          <select value={r.condition} style={{ ...cellInput, width: 84 }}
+                        <td style={tdFrozen(FROZEN_LEFT.player, FROZEN_W.player, rowBg, FROZEN_RIGHT_BORDER)}>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            {text('first_name', '42%', undefined, 'First')}
+                            {text('last_name', '58%', undefined, 'Last')}
+                          </div>
+                          {text('description', '100%', undefined, 'Description', { marginTop: 4 })}
+                          {text('notes', '100%', undefined, 'notes', { marginTop: 4, fontSize: 11.5, fontStyle: 'italic', color: 'var(--ink-soft)' })}
+                        </td>
+                        <td style={TD}>{text('tag_number', 80, undefined, '—')}</td>
+                        <td style={TD}>{num('year', 70, '1')}</td>
+                        <td style={TD}>{text('brand', 130)}</td>
+                        <td style={TD}>
+                          <select value={r.condition} style={{ ...CELL_SELECT, width: 88 }}
                             onChange={e => commit(r.id, { condition: e.target.value as Condition })}>
                             <option value="raw">Raw</option>
                             <option value="graded">Graded</option>
                           </select>
                         </td>
-                        <td style={td}>{select(r.raw_grade, RAW_GRADES, v => commit(r.id, { raw_grade: v || null }), { width: 96, disabled: graded })}</td>
-                        <td style={td}>{select(r.grading_company, GRADING_COMPANIES, v => commit(r.id, { grading_company: v || null }), { width: 78, disabled: !graded })}</td>
-                        <td style={td}>{select(r.grade, NUMERIC_GRADES, v => commit(r.id, { grade: v || null }), { width: 68, disabled: !graded })}</td>
-                        <td style={td}>{num('qty', 52, '1')}</td>
-                        <td style={td}>{num('cost', 84, 'any')}</td>
-                        <td style={tdR}>{money(t.invested)}</td>
-                        <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                            {num('value', 84, 'any')}
+                        <td style={TD}>{select(r.raw_grade, RAW_GRADES, v => commit(r.id, { raw_grade: v || null }), { width: 100, disabled: graded })}</td>
+                        <td style={TD}>{select(r.grading_company, GRADING_COMPANIES, v => commit(r.id, { grading_company: v || null }), { width: 84, disabled: !graded })}</td>
+                        <td style={TD}>{select(r.grade, NUMERIC_GRADES, v => commit(r.id, { grade: v || null }), { width: 70, disabled: !graded })}</td>
+                        <td style={TD}>{num('qty', 60, '1')}</td>
+                        <td style={TD}>{num('cost', 90, 'any', '$0.00')}</td>
+                        <td style={TD_NUM}>{money(t.invested)}</td>
+                        <td style={{ ...TD, whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            {num('value', 90, 'any', '$0.00')}
                             <button type="button" title="Research market price from sold comps" aria-label="Research market price"
                               onClick={() => setResearchId(r.id)}
                               style={{ background: 'transparent', border: 0, color: 'var(--teal)', cursor: 'pointer', fontSize: 14, padding: 2 }}>📈</button>
@@ -674,12 +831,12 @@ export default function ItemsPage() {
                             )}
                           </div>
                         </td>
-                        <td style={{ ...tdR, fontWeight: 700 }}>{money(t.worth)}</td>
-                        <td style={{ ...tdR, color: tone(t.gain) }}>{r.cost || r.value ? signed(t.gain) : '—'}</td>
-                        <td style={td}>{num('sale_price', 84, 'any', '$0.00')}</td>
-                        <td style={td}>
+                        <td style={{ ...TD_NUM, fontWeight: 700 }}>{money(t.worth)}</td>
+                        <td style={{ ...TD_NUM, color: tone(t.gain) }}>{r.cost || r.value ? signed(t.gain) : '—'}</td>
+                        <td style={TD}>{num('sale_price', 90, 'any', '$0.00')}</td>
+                        <td style={TD}>
                           <input value={dateDraft[r.id] ?? isoToDisplay(r.date_purchased)} placeholder="MM/DD/YYYY"
-                            style={{ ...cellInput, width: 104 }} inputMode="numeric"
+                            style={{ ...CELL_INPUT, width: 110 }} inputMode="numeric"
                             onChange={e => {
                               const text = autoSlashDate(e.target.value);
                               setDateDraft(d => ({ ...d, [r.id]: text }));
@@ -693,15 +850,14 @@ export default function ItemsPage() {
                               void persist(r.id);
                             }} />
                         </td>
-                        <td style={td}>{text('purchased_from', 140, 50, 'Seller / site')}</td>
-                        <td style={td}>{text('notes', 160)}</td>
-                        <td style={td}>
+                        <td style={TD}>{text('purchased_from', 140, 50, 'Seller / site')}</td>
+                        <td style={{ ...TD, verticalAlign: 'middle' }}>
                           <ImageCell url={r.image_1} label="Img 1" onUpload={f => uploadImage(r, 1, f)} onView={() => setLightbox({ id: r.id, slot: 1 })} />
                         </td>
-                        <td style={td}>
+                        <td style={{ ...TD, verticalAlign: 'middle' }}>
                           <ImageCell url={r.image_2} label="Img 2" onUpload={f => uploadImage(r, 2, f)} onView={() => setLightbox({ id: r.id, slot: 2 })} />
                         </td>
-                        <td style={{ ...td, textAlign: 'center' }}>
+                        <td style={{ ...TD, verticalAlign: 'middle', textAlign: 'center' }}>
                           {linked ? (
                             <Link href={`/listings?focus=${linked.id}`} title={`Linked listing (${linked.status})`}
                               style={{ display: 'inline-block', padding: '4px 8px', borderRadius: 6, border: '1.5px dashed var(--teal)',
@@ -715,7 +871,7 @@ export default function ItemsPage() {
                               title="No listing is linked to this item — mark it owned again" style={{ whiteSpace: 'nowrap' }}>↩ Owned</button>
                           ) : <span style={{ color: 'var(--ink-mute)', fontSize: 11 }}>—</span>}
                         </td>
-                        <td style={{ ...td, padding: '3px 6px' }}>
+                        <td style={{ ...TD, verticalAlign: 'middle', padding: '6px 10px' }}>
                           <button type="button" onClick={() => removeItem(r)} title="Delete"
                             style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ink-mute)', fontSize: 14 }}>✕</button>
                         </td>
@@ -723,30 +879,38 @@ export default function ItemsPage() {
                     );
                   })}
                 </tbody>
-                {shown.length > 0 && (
-                  <tfoot>
-                    <tr style={{ borderTop: '2px solid var(--plum)', background: 'var(--paper)', fontWeight: 700 }}>
-                      <td colSpan={11} style={{ padding: '8px 10px', fontSize: 12.5, color: 'var(--plum)' }}>
-                        Total{typeFilter !== 'all' || ownedFilter !== 'all' || search ? ' (filtered)' : ''}
-                        {notCounted > 0 && <span style={{ fontWeight: 400, color: 'var(--ink-mute)' }}> · {notCounted} listed / sold not counted</span>}
-                      </td>
-                      <td style={tdR}>{totals.units.toLocaleString()}</td>
-                      <td />
-                      <td style={tdR}>{money(totals.invested)}</td>
-                      <td />
-                      <td style={tdR}>{money(totals.worth)}</td>
-                      <td style={{ ...tdR, color: tone(gain) }}>{signed(gain)}</td>
-                      <td colSpan={8} />
-                    </tr>
-                  </tfoot>
-                )}
+                {shown.length > 0 && (() => {
+                  const foot: React.CSSProperties = { position: 'sticky', bottom: 0, background: 'var(--cream-warm)', borderTop: '2px solid var(--plum)', zIndex: 6 };
+                  return (
+                    <tfoot>
+                      <tr style={{ fontWeight: 700 }}>
+                        <td colSpan={2} style={{ ...foot, ...tdFrozen(0, FROZEN_W.type + FROZEN_W.player, 'var(--cream-warm)', FROZEN_RIGHT_BORDER), zIndex: 7, padding: '10px 12px', fontSize: 12.5, color: 'var(--plum)' }}>
+                          Total{filtered ? ' (filtered)' : ''}
+                          {notCounted > 0 && <span style={{ fontWeight: 400, color: 'var(--ink-mute)' }}> · {notCounted} listed / sold not counted</span>}
+                        </td>
+                        <td colSpan={7} style={foot} />
+                        <td style={{ ...foot, ...TD_NUM }}>{totals.units.toLocaleString()}</td>
+                        <td style={foot} />
+                        <td style={{ ...foot, ...TD_NUM }}>{money(totals.invested)}</td>
+                        <td style={foot} />
+                        <td style={{ ...foot, ...TD_NUM }}>{money(totals.worth)}</td>
+                        <td style={{ ...foot, ...TD_NUM, color: tone(gain) }}>{signed(gain)}</td>
+                        <td colSpan={7} style={foot} />
+                      </tr>
+                    </tfoot>
+                  );
+                })()}
               </table>
-            </div>
-            <p style={{ fontSize: 11.5, color: 'var(--ink-mute)', marginTop: 12 }}>
-              Cost and value are per unit; totals multiply by quantity. Items you list or sell are marked not owned and drop out of the totals.
-              Owned items count toward your collection value and are tracked month to month in the{' '}
-              <Link href="/collection-value" style={{ color: 'var(--teal)' }}>Value tracker</Link>.
-            </p>
+              </div>
+              <div style={{ padding: '10px 14px', borderTop: '1.5px solid var(--rule)', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button type="button" onClick={addItem} className="btn btn-ghost btn-sm" disabled={adding}>+ Add item</button>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)' }}>
+                  Cost and value are per unit; totals multiply by quantity. Listed or sold items drop out of the totals and are tracked in the{' '}
+                  <Link href="/collection-value" style={{ color: 'var(--teal)' }}>Value tracker</Link>.
+                </span>
+              </div>
+            </section>
+            )}
           </>
         )}
       </div>

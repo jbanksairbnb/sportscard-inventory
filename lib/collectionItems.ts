@@ -182,8 +182,10 @@ const HEADER_ALIASES: Record<string, string[]> = {
 
 export type ParsedItem = ItemDraft;
 
-export function parseItemRows(rows: string[][]): { items: ParsedItem[]; skipped: number; error?: string } {
-  if (!rows.length) return { items: [], skipped: 0, error: 'The file is empty.' };
+export type ParsedItems = { items: ParsedItem[]; skipped: number; columns: string[]; error?: string };
+
+export function parseItemRows(rows: string[][]): ParsedItems {
+  if (!rows.length) return { items: [], skipped: 0, columns: [], error: 'The file is empty.' };
   const norm = (s: string) => s.trim().toLowerCase();
   const head = rows[0].map(norm);
   const col: Record<string, number> = {};
@@ -192,7 +194,7 @@ export function parseItemRows(rows: string[][]): { items: ParsedItem[]; skipped:
     if (idx >= 0) col[field] = idx;
   }
   if (col.description === undefined && col.last_name === undefined) {
-    return { items: [], skipped: 0, error: 'Couldn’t find a Description or Last Name column in the first row.' };
+    return { items: [], skipped: 0, columns: [], error: 'Couldn’t find a Description or Last Name column in the first row.' };
   }
   const cell = (r: string[], f: string) => (col[f] === undefined ? '' : (r[col[f]] ?? '').trim());
 
@@ -250,7 +252,85 @@ export function parseItemRows(rows: string[][]): { items: ParsedItem[]; skipped:
       owned: true,
     });
   }
-  return { items, skipped };
+  return { items, skipped, columns: Object.keys(col) };
+}
+
+// Replace import ------------------------------------------------------------
+//
+// Re-importing the spreadsheet updates the items already here instead of
+// recreating them, so photos, price history and listing links survive. Each
+// file row is matched to an existing item by Tag # first, then by name, year,
+// brand and description. A matched item takes the file's values for the
+// columns the file has and keeps everything else (photos, owned, and any
+// column the file leaves out). Items the file no longer has are deleted,
+// except ones linked to a listing, which are kept.
+
+export type ReplacePlan = {
+  updates: { item: CollectionItem; patch: Partial<ItemDraft> }[];
+  inserts: ParsedItem[];
+  deletes: CollectionItem[];
+  keptLinked: CollectionItem[];
+};
+
+const IMPORT_FIELDS: Record<string, (keyof ItemDraft)[]> = {
+  type: ['item_type'],
+  first_name: ['first_name'], last_name: ['last_name'], year: ['year'], brand: ['brand'],
+  description: ['description'], qty: ['qty'], cost: ['cost'], value: ['value'],
+  date_purchased: ['date_purchased'], purchased_from: ['purchased_from'], tag_number: ['tag_number'],
+  notes: ['notes'], sale_price: ['sale_price'],
+};
+const GRADE_COLUMNS = ['raw_grade', 'grading_company', 'grade'];
+
+const normText = (s: string | null | undefined) => (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const identityKey = (i: Pick<CollectionItem, 'first_name' | 'last_name' | 'year' | 'brand' | 'description'>) =>
+  [normText(i.first_name), normText(i.last_name), i.year ?? '', normText(i.brand), normText(i.description)].join('|');
+
+export function planReplaceImport(
+  existing: CollectionItem[], parsed: ParsedItem[], columns: string[], isLinked: (id: string) => boolean,
+): ReplacePlan {
+  const has = new Set(columns);
+  const fields = Object.entries(IMPORT_FIELDS).filter(([c]) => has.has(c)).flatMap(([, f]) => f);
+  // Grading comes from the grade columns when the file has them; otherwise
+  // the description is the only source, and only for an item with no grade
+  // entered yet, so a re-import never wipes a grade typed on the page.
+  const gradeCols = GRADE_COLUMNS.some(c => has.has(c));
+
+  const unmatched = new Set(existing.map(e => e.id));
+  const byTag = new Map<string, CollectionItem[]>();
+  const byIdentity = new Map<string, CollectionItem[]>();
+  for (const e of existing) {
+    const tag = normText(e.tag_number);
+    if (tag) (byTag.get(tag) ?? byTag.set(tag, []).get(tag)!).push(e);
+    const k = identityKey(e);
+    (byIdentity.get(k) ?? byIdentity.set(k, []).get(k)!).push(e);
+  }
+  const take = (list: CollectionItem[] | undefined) => {
+    const hit = list?.find(e => unmatched.has(e.id));
+    if (hit) unmatched.delete(hit.id);
+    return hit;
+  };
+
+  const plan: ReplacePlan = { updates: [], inserts: [], deletes: [], keptLinked: [] };
+  for (const p of parsed) {
+    const tag = normText(p.tag_number);
+    const match = (tag ? take(byTag.get(tag)) : undefined) ?? take(byIdentity.get(identityKey(p)));
+    if (!match) { plan.inserts.push(p); continue; }
+    const patch: Partial<ItemDraft> = {};
+    for (const f of fields) (patch as Record<string, unknown>)[f] = p[f];
+    const ungraded = match.condition === 'raw' && !match.raw_grade && !match.grading_company && !match.grade;
+    if (gradeCols || (ungraded && p.condition === 'graded')) {
+      patch.condition = p.condition;
+      patch.raw_grade = p.raw_grade;
+      patch.grading_company = p.grading_company;
+      patch.grade = p.grade;
+    }
+    plan.updates.push({ item: match, patch });
+  }
+  for (const e of existing) {
+    if (!unmatched.has(e.id)) continue;
+    (isLinked(e.id) ? plan.keptLinked : plan.deletes).push(e);
+  }
+  return plan;
 }
 
 // Sorting ---------------------------------------------------------------------
