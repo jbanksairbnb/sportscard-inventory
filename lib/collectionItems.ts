@@ -370,6 +370,38 @@ export function sortValue(r: CollectionItem, key: SortKey): string | number | nu
   }
 }
 
+// The order items are shown in before any column is clicked: year, then
+// brand, then description. Text compares with numbers read as numbers, so
+// "#2" sorts before "#10" (card numbers lead the description with a #).
+// Blank years and brands go last.
+const byNumericText = (a: string, b: string) =>
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+export function compareDefault(
+  a: Pick<CollectionItem, 'year' | 'brand' | 'description'>,
+  b: Pick<CollectionItem, 'year' | 'brand' | 'description'>,
+): number {
+  if (a.year !== b.year) {
+    if (a.year === null) return 1;
+    if (b.year === null) return -1;
+    return a.year - b.year;
+  }
+  const ab = (a.brand ?? '').trim(), bb = (b.brand ?? '').trim();
+  if (ab !== bb) {
+    if (!ab) return 1;
+    if (!bb) return -1;
+    const c = byNumericText(ab, bb);
+    if (c) return c;
+  }
+  return byNumericText((a.description ?? '').trim(), (b.description ?? '').trim());
+}
+
+export function defaultOrderIds(rows: CollectionItem[]): string[] {
+  return rows.map((r, i) => ({ r, i }))
+    .sort((x, y) => compareDefault(x.r, y.r) || x.i - y.i)
+    .map(x => x.r.id);
+}
+
 // Ids in sorted order. Empty cells always go to the bottom, whichever way the
 // column is sorted, so a blank First Name never leads an A → Z list.
 export function sortedIds(rows: CollectionItem[], { key, dir }: SortState): string[] {

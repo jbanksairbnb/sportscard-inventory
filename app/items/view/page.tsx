@@ -14,7 +14,7 @@ import { cardValueKey, trendFromRows, type Trend, type ValueHistoryRow } from '@
 import { descriptorForItem } from '@/lib/cardDescriptor';
 import { recordManualValueMark } from '@/lib/recordValueMark';
 import {
-  ITEM_TYPES, itemConditionLabel, itemTotals, withValuePoint,
+  ITEM_TYPES, compareDefault, itemConditionLabel, itemTotals, withValuePoint,
   type CollectionItem, type ItemType,
 } from '@/lib/collectionItems';
 
@@ -139,12 +139,12 @@ export default function ItemsInventoryView() {
       const all: CollectionItem[] = [];
       for (let from = 0; from < 50_000; from += 1000) {
         const { data, error } = await supabase.from('collection_items').select('*')
-          .eq('user_id', user.id).order('sort_order').order('created_at').range(from, from + 999);
+          .eq('user_id', user.id).order('sort_order').order('created_at').order('id').range(from, from + 999);
         if (error || !data) break;
         all.push(...(data as any[]).map(toItem));
         if (data.length < 1000) break;
       }
-      setRows(all);
+      setRows(all.sort(compareDefault));
       await loadHistory(user.id);
       setLoading(false);
     })();
