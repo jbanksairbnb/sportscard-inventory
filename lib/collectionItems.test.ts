@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyItem, parseItemRows, planReplaceImport, type CollectionItem } from './collectionItems.ts';
+import { defaultOrderIds, emptyItem, parseItemRows, planReplaceImport, type CollectionItem } from './collectionItems.ts';
 
 function item(over: Partial<CollectionItem>): CollectionItem {
   return {
@@ -71,4 +71,17 @@ test('with grade columns the file sets the grade', () => {
   const { patch } = planReplaceImport([old], p.items, p.columns, () => false).updates[0];
   assert.equal(patch.grading_company, 'SGC');
   assert.equal(patch.grade, '9');
+});
+
+test('default order: year, then brand, then description with numbers as numbers', () => {
+  const rows = [
+    item({ id: 'a', year: 1955, brand: 'Topps', description: '#10 Snider' }),
+    item({ id: 'b', year: 1955, brand: 'Topps', description: '#2 Mays' }),
+    item({ id: 'c', year: 1952, brand: 'Topps', description: '#311 Mantle' }),
+    item({ id: 'd', year: 1955, brand: 'Bowman', description: '#100 Aaron' }),
+    item({ id: 'e', year: null, brand: 'Topps', description: '#1' }),
+    item({ id: 'f', year: 1955, brand: 'topps', description: 'Wax box' }),
+    item({ id: 'g', year: 1955, brand: null, description: '#1' }),
+  ];
+  assert.deepEqual(defaultOrderIds(rows), ['c', 'd', 'b', 'a', 'f', 'g', 'e']);
 });

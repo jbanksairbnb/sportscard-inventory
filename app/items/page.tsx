@@ -18,7 +18,7 @@ import { pruneCardImages } from '@/lib/image-cleanup';
 import { ITEMS_SLUG } from '@/lib/itemsSource';
 import {
   GRADING_COMPANIES, ITEM_TYPES, NUMERIC_GRADES, autoSlashDate, displayToIso, emptyItem, isoToDisplay,
-  itemTotals, parseItemRows, planReplaceImport, sortedIds, withValuePoint,
+  defaultOrderIds, itemTotals, parseItemRows, planReplaceImport, sortedIds, withValuePoint,
   type CollectionItem, type Condition, type ItemDraft, type ItemType, type ParsedItem, type SortKey, type SortState,
 } from '@/lib/collectionItems';
 
@@ -228,14 +228,25 @@ export default function ItemsPage() {
       const { data: prof } = await supabase.from('user_profiles').select('can_sell, is_admin').eq('user_id', user.id).maybeSingle();
       setCanSell(!!prof?.can_sell || !!prof?.is_admin || user.email === 'jbanks@sports-collective.com');
 
-      const { data, error: err } = await supabase.from('collection_items')
-        .select('*').eq('user_id', user.id).order('sort_order').order('created_at');
+      // Paged: the API returns at most 1000 rows per request.
+      const data: any[] = [];
+      let err: { message: string } | null = null;
+      for (let from = 0; from < 50_000; from += 1000) {
+        const res = await supabase.from('collection_items')
+          .select('*').eq('user_id', user.id).order('sort_order').order('created_at').order('id')
+          .range(from, from + 999);
+        if (res.error) { err = res.error; break; }
+        data.push(...(res.data || []));
+        if ((res.data || []).length < 1000) break;
+      }
       if (err) {
         setError(/relation|does not exist|schema cache/i.test(err.message)
           ? 'The items table doesn’t exist yet. Run the 20261016_collection_items.sql migration in Supabase, then reload.'
           : err.message);
       } else {
-        setRows(((data || []) as any[]).map(toItem));
+        const loaded = data.map(toItem);
+        setRows(loaded);
+        setOrder(defaultOrderIds(loaded));
         const { data: linked } = await supabase.from('listings')
           .select('id, status, source_row_id')
           .eq('user_id', user.id).eq('source_set_slug', ITEMS_SLUG).neq('status', 'removed');
@@ -434,6 +445,8 @@ export default function ItemsPage() {
       if (err) { setImportMsg(friendlyError(err.message)); return; }
       const added = ((data || []) as any[]).map(toItem);
       setRows(prev => [...prev, ...added]);
+      setOrder(defaultOrderIds([...rowsRef.current, ...added]));
+      setSort(null);
       setImportMsg(`Imported ${added.length} item${added.length === 1 ? '' : 's'}.`);
       setImporting(null);
       return;
@@ -486,9 +499,10 @@ export default function ItemsPage() {
       }
       const byId = new Map(updated.map(u => [u.id, u]));
       const goneSet = new Set(gone);
-      setRows(prev => [...prev.filter(r => !goneSet.has(r.id)).map(r => byId.get(r.id) ?? r), ...added]);
+      const merged = [...rowsRef.current.filter(r => !goneSet.has(r.id)).map(r => byId.get(r.id) ?? r), ...added];
+      setRows(merged);
       for (const id of gone) dirty.current.delete(id);
-      setOrder(null); setSort(null);
+      setOrder(defaultOrderIds(merged)); setSort(null);
       setImportMsg(
         `Updated ${updated.length}, added ${added.length}, removed ${gone.length}` +
         (plan.keptLinked.length ? `; kept ${plan.keptLinked.length} linked to a listing.` : '.') +
@@ -527,11 +541,11 @@ export default function ItemsPage() {
   }
 
   function clickHeader(key: SortKey) {
-    // asc → desc → back to the original order.
+    // asc → desc → back to the default year / brand / description order.
     const next: SortState | null = !sort || sort.key !== key ? { key, dir: 'asc' }
       : sort.dir === 'asc' ? { key, dir: 'desc' } : null;
     setSort(next);
-    setOrder(next ? sortedIds(rowsRef.current, next) : null);
+    setOrder(next ? sortedIds(rowsRef.current, next) : defaultOrderIds(rowsRef.current));
   }
 
   const shown = useMemo(() => {
