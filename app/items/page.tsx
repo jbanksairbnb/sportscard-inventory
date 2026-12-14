@@ -140,8 +140,9 @@ function cardNumberIn(desc: string | null): string {
 const MIGRATION_HINT = 'This needs the 20261017_collection_items_details.sql migration. Run it in Supabase, then reload.';
 const friendlyError = (msg: string) => (/column|schema cache/i.test(msg) ? `${msg} — ${MIGRATION_HINT}` : msg);
 
-function ImageCell({ url, label, onUpload, onView }: {
+function ImageCell({ url, label, onUpload, onView, onRemove }: {
   url: string | null; label: string; onUpload: (file: File) => Promise<void>; onView: () => void;
+  onRemove: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -156,9 +157,17 @@ function ImageCell({ url, label, onUpload, onView }: {
     <div style={{ display: 'flex', justifyContent: 'center' }}>
       <input ref={inputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFile} />
       {url ? (
-        <Thumb url={url} width={160} alt={label} title="Click to view"
-          onClick={onView}
-          style={{ width: 56, height: 56, borderRadius: 8, border: '2px solid var(--plum)', objectFit: 'cover', cursor: 'pointer' }} />
+        <div style={{ position: 'relative', width: 56, height: 56 }}>
+          <Thumb url={url} width={160} alt={label} title="Click to view"
+            onClick={onView}
+            style={{ width: 56, height: 56, borderRadius: 8, border: '2px solid var(--plum)', objectFit: 'cover', cursor: 'pointer' }} />
+          <button type="button" onClick={onRemove} title="Delete photo" aria-label={`Delete ${label}`}
+            style={{
+              position: 'absolute', top: -7, right: -7, width: 20, height: 20, borderRadius: '50%',
+              border: '1.5px solid var(--cream)', background: 'var(--plum)', color: 'var(--cream)',
+              fontSize: 11, fontWeight: 700, lineHeight: '16px', padding: 0, cursor: 'pointer',
+            }}>✕</button>
+        </div>
       ) : (
         <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
           style={{
@@ -365,15 +374,58 @@ export default function ItemsPage() {
     commit(item.id, slot === 1 ? { image_1: url } : { image_2: url });
   }
 
+  async function removeImage(item: CollectionItem, slot: 1 | 2) {
+    const url = slot === 1 ? item.image_1 : item.image_2;
+    if (!url) return;
+    if (!confirm(`Delete the ${slot === 1 ? 'front' : 'back'} photo of this item?`)) return;
+    const patch = slot === 1 ? { image_1: null } : { image_2: null };
+    edit(item.id, patch);
+    await persist(item.id, patch);
+    // The file goes too, unless a listing (or another line) still uses it.
+    if (userId) await pruneCardImages(createClient(), userId, [url]);
+  }
+
   // Selling -------------------------------------------------------------------
-  async function listItem(item: CollectionItem) {
-    if (item.qty > 1 && !confirm(
-      `This line has ${item.qty} units. Listing it lists the whole line and marks it not owned. ` +
-      'To sell one at a time, split it into separate lines first.\n\nContinue?')) return;
-    // Mark it not owned now and save before leaving, as a set row does when it
-    // goes to the marketplace. If the listing is cancelled the item comes back.
-    edit(item.id, { owned: false });
-    await persist(item.id, { owned: false });
+  async function listItem(source: CollectionItem) {
+    // Save any half-typed edit on the line first, so the copy below and the
+    // listing carry it.
+    await persist(source.id);
+    let item = rowsRef.current.find(x => x.id === source.id) ?? source;
+
+    if (item.qty > 1) {
+      // List one unit: take it off this line (Qty − 1, the line stays owned) and
+      // put it on a line of its own, qty 1, which the listing links to. Selling
+      // or cancelling that listing then only touches the one unit.
+      const supabase = createClient();
+      const { id: _id, created_at: _c, updated_at: _u, ...fields } = item;
+      const { data, error: err } = await supabase.from('collection_items')
+        .insert({ ...fields, qty: 1, owned: false, sort_order: item.sort_order })
+        .select('*').single();
+      if (err || !data) { setSaveError(friendlyError(err?.message || 'Could not list one unit')); return; }
+      const unit = toItem(data);
+      const left = item.qty - 1;
+      const { error: qtyErr } = await supabase.from('collection_items')
+        .update({ qty: left, updated_at: new Date().toISOString() }).eq('id', item.id);
+      if (qtyErr) {
+        // Put things back as they were rather than leave a unit counted twice.
+        await supabase.from('collection_items').delete().eq('id', unit.id);
+        setSaveError(friendlyError(qtyErr.message));
+        return;
+      }
+      setRows(prev => {
+        const at = prev.findIndex(x => x.id === item.id);
+        const next = prev.map(x => (x.id === item.id ? { ...x, qty: left } : x));
+        next.splice(at + 1, 0, unit);
+        return next;
+      });
+      item = unit;
+    } else {
+      // The last unit: mark the line not owned and save before leaving, as a set
+      // row does when it goes to the marketplace. If the listing is cancelled the
+      // item comes back.
+      edit(item.id, { owned: false });
+      await persist(item.id, { owned: false });
+    }
 
     const params = new URLSearchParams({ prefill: '1' });
     if (item.year) params.set('year', String(item.year));
@@ -866,10 +918,10 @@ export default function ItemsPage() {
                         </td>
                         <td style={TD}>{text('purchased_from', 140, 50, 'Seller / site')}</td>
                         <td style={{ ...TD, verticalAlign: 'middle' }}>
-                          <ImageCell url={r.image_1} label="Img 1" onUpload={f => uploadImage(r, 1, f)} onView={() => setLightbox({ id: r.id, slot: 1 })} />
+                          <ImageCell url={r.image_1} label="Img 1" onUpload={f => uploadImage(r, 1, f)} onView={() => setLightbox({ id: r.id, slot: 1 })} onRemove={() => removeImage(r, 1)} />
                         </td>
                         <td style={{ ...TD, verticalAlign: 'middle' }}>
-                          <ImageCell url={r.image_2} label="Img 2" onUpload={f => uploadImage(r, 2, f)} onView={() => setLightbox({ id: r.id, slot: 2 })} />
+                          <ImageCell url={r.image_2} label="Img 2" onUpload={f => uploadImage(r, 2, f)} onView={() => setLightbox({ id: r.id, slot: 2 })} onRemove={() => removeImage(r, 2)} />
                         </td>
                         <td style={{ ...TD, verticalAlign: 'middle', textAlign: 'center' }}>
                           {linked ? (
@@ -947,7 +999,7 @@ export default function ItemsPage() {
               <button type="button" className="btn btn-outline btn-sm" onClick={() => lightboxFile.current?.click()}>Replace</button>
               {lightboxUrl && (
                 <button type="button" className="btn btn-outline btn-sm"
-                  onClick={() => { commit(lightboxRow.id, lightbox.slot === 1 ? { image_1: null } : { image_2: null }); }}>Remove</button>
+                  onClick={() => removeImage(lightboxRow, lightbox.slot)}>Delete photo</button>
               )}
               <button type="button" className="btn btn-outline btn-sm" onClick={() => setLightbox(null)}>Close</button>
             </div>
