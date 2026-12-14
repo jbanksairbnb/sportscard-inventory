@@ -27,7 +27,14 @@ export async function proxy(request: NextRequest) {
     }
   )
 
-  const { data: { user } } = await supabase.auth.getUser()
+  // getClaims() verifies the session JWT and refreshes it when needed. With
+  // the project's asymmetric JWT signing keys it checks the signature
+  // locally (keys cached), so most page loads no longer make a round trip
+  // to Supabase Auth the way getUser() did. With a legacy shared-secret key
+  // it falls back to the same server check as getUser().
+  const { data: claimsData } = await supabase.auth.getClaims()
+  const userId = claimsData?.claims?.sub ?? null
+  const user = userId ? { id: userId } : null
 
   // Allow public paths through
   if (PUBLIC_PATHS.some(p => pathname === p || pathname.startsWith(p + '/'))) {

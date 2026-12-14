@@ -332,6 +332,32 @@ function listingMatchesCard(item: EbayItem, want: WantRow): boolean {
   return true
 }
 
+// eBay's item summaries carry many fields we never read (categories,
+// shipping, marketing prices, epids...). Keep only what the feed uses, so
+// the rows cached in ebay_search_cache stay small: a priority-seller scan
+// can hold 2,000 listings.
+function slimItem(raw: EbayItem): EbayItem {
+  const item: EbayItem = { itemId: raw.itemId, title: raw.title, itemWebUrl: raw.itemWebUrl }
+  if (raw.price) item.price = { value: raw.price.value, currency: raw.price.currency }
+  if (raw.currentBidPrice) item.currentBidPrice = { value: raw.currentBidPrice.value, currency: raw.currentBidPrice.currency }
+  if (raw.bidCount !== undefined) item.bidCount = raw.bidCount
+  if (raw.image?.imageUrl) item.image = { imageUrl: raw.image.imageUrl }
+  const thumb = raw.thumbnailImages?.[0]?.imageUrl
+  if (thumb) item.thumbnailImages = [{ imageUrl: thumb }]
+  if (raw.condition) item.condition = raw.condition
+  if (raw.seller) {
+    item.seller = {
+      username: raw.seller.username,
+      feedbackPercentage: raw.seller.feedbackPercentage,
+      feedbackScore: raw.seller.feedbackScore,
+    }
+  }
+  if (raw.buyingOptions) item.buyingOptions = raw.buyingOptions
+  if (raw.itemEndDate) item.itemEndDate = raw.itemEndDate
+  if (raw.itemLocation?.country) item.itemLocation = { country: raw.itemLocation.country }
+  return item
+}
+
 async function searchEbay(token: string, query: string, auctionsOnly: boolean, aspectFilter: string | null = null): Promise<EbayItem[]> {
   const url = new URL('https://api.ebay.com/buy/browse/v1/item_summary/search')
   url.searchParams.set('q', query)
@@ -349,7 +375,7 @@ async function searchEbay(token: string, query: string, auctionsOnly: boolean, a
     return []
   }
   const data = await res.json() as { itemSummaries?: EbayItem[] }
-  return data.itemSummaries || []
+  return (data.itemSummaries || []).map(slimItem)
 }
 
 async function searchEbayPaginated(token: string, query: string, auctionsOnly: boolean, maxResults: number, aspectFilter: string | null = null): Promise<EbayItem[]> {
@@ -375,7 +401,7 @@ async function searchEbayPaginated(token: string, query: string, auctionsOnly: b
     }
     const data = await res.json() as { itemSummaries?: EbayItem[]; total?: number; next?: string }
     const items = data.itemSummaries || []
-    all.push(...items)
+    all.push(...items.map(slimItem))
     if (items.length < PAGE_SIZE) break
     if (data.total !== undefined && offset + items.length >= data.total) break
     offset += PAGE_SIZE
@@ -701,8 +727,15 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  if (cacheUpserts.length > 0) {
-    await admin.from('ebay_search_cache').upsert(cacheUpserts, { onConflict: 'cache_key' })
+  // Write the cache in small batches. One upsert of every fresh result set
+  // sent a single huge JSON payload (up to 200 searches plus 2,000-listing
+  // priority-seller scans) that ran into the database statement timeout.
+  const CACHE_UPSERT_BATCH = 25
+  for (let i = 0; i < cacheUpserts.length; i += CACHE_UPSERT_BATCH) {
+    const { error } = await admin
+      .from('ebay_search_cache')
+      .upsert(cacheUpserts.slice(i, i + CACHE_UPSERT_BATCH), { onConflict: 'cache_key' })
+    if (error) console.error('ebay_search_cache upsert failed:', error.message)
   }
 
   const allHits: Hit[] = []
