@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { NextRequest, NextResponse } from 'next/server'
 import { rawGradeToPsa, targetGradeToPsa } from '@/lib/gradeEquivalence'
+import { rejectListing } from '@/lib/ebayListingFilter'
 import { isExtraCopy } from '@/lib/setSlots'
 
 const RAW_GRADE_RANKS: Record<string, number> = {
@@ -329,6 +330,9 @@ function listingMatchesCard(item: EbayItem, want: WantRow): boolean {
   const lastName = lastNameOf(want.player).toLowerCase()
   if (lastName.length >= 3 && !title.includes(lastName)) return false
   if (!listingMatchesSport(item.title, want.setSport)) return false
+  // Card #, reprint, grade-qualifier (OC/MC...) and product-variant
+  // (Mini, Embossed...) checks. See lib/ebayListingFilter.ts.
+  if (rejectListing(item.title, want)) return false
   return true
 }
 
@@ -403,6 +407,7 @@ function findWantsForListing(item: EbayItem, wants: WantRow[]): WantRow[] {
       const cardRegex = new RegExp(`(^|\\s|#|no\\.?\\s*)${cardNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$|[^0-9])`, 'i')
       if (!cardRegex.test(item.title)) continue
     }
+    if (rejectListing(item.title, want)) continue
     matches.push(want)
   }
   return matches
