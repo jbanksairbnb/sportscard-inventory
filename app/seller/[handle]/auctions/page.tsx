@@ -59,15 +59,23 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
         borderBottom: '3px solid var(--plum)',
       }}>
         <div style={{ maxWidth: 1280, margin: '0 auto', padding: '10px 20px', display: 'flex', alignItems: 'center', gap: 16 }}>
-          <Link href={`/seller/${encodeURIComponent(seller.handle)}`} style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none' }}>
-            <SCLogo size={40} />
-            <div style={{ lineHeight: 0.95 }}>
-              <div className="wordmark" style={{ fontSize: 20, color: 'var(--orange)' }}>Sports</div>
-              <div className="display" style={{ fontSize: 12, color: 'var(--plum)', letterSpacing: '0.04em' }}>COLLECTIVE</div>
-            </div>
+          <Link href={`/seller/${encodeURIComponent(seller.handle)}`} style={{ display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none', minWidth: 0 }}>
+            {seller.avatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={seller.avatarUrl} alt={seller.displayName} width={52} height={52}
+                style={{ width: 52, height: 52, borderRadius: '50%', objectFit: 'cover', flex: '0 0 auto', border: '3px solid var(--orange)', boxShadow: '0 0 0 2px var(--plum)', background: 'var(--cream)' }} />
+            ) : (
+              <span aria-hidden style={{ width: 52, height: 52, borderRadius: '50%', flex: '0 0 auto', display: 'grid', placeItems: 'center', border: '3px solid var(--orange)', boxShadow: '0 0 0 2px var(--plum)', background: 'var(--plum)', color: 'var(--cream)', fontFamily: 'var(--font-display)', fontSize: 22 }}>
+                {seller.displayName.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span className="display" style={{ fontSize: 18, color: 'var(--plum)', lineHeight: 1.1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {seller.displayName}
+            </span>
           </Link>
-          <div style={{ marginLeft: 'auto' }}>
-            <Link href={`/seller/${encodeURIComponent(seller.handle)}`} className="btn btn-ghost btn-sm">Shop buy-it-now →</Link>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flex: '0 0 auto' }}>
+            <Link href={`/seller/${encodeURIComponent(seller.handle)}`} className="btn btn-ghost btn-sm">Shop →</Link>
+            <SCLogo size={36} />
           </div>
         </div>
       </header>
@@ -85,13 +93,19 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
           </h1>
           <p style={{ margin: '12px 0 0', fontSize: 15, maxWidth: 640, color: 'var(--cream-warm)', lineHeight: 1.5 }}>
             {lotCount > 0
-              ? <>Every lot up for bid, with photos and the current high bid. Tap <strong>Bid Now</strong> on any card to jump straight to it on Facebook and bid in the comments.</>
+              ? <>Every card up for bid, with photos and the current high bid. Tap <strong>Bid Now</strong> on any card to jump straight to it on Facebook and bid in the comments.</>
               : <>No auctions are running right now. Check back soon!</>}
           </p>
+          <div style={{
+            marginTop: 16, maxWidth: 640, padding: '10px 14px', borderRadius: 10,
+            background: 'rgba(229,181,61,0.14)', border: '1.5px solid var(--mustard)',
+            fontSize: 13.5, lineHeight: 1.5, color: 'var(--cream)',
+          }}>
+            <strong style={{ color: 'var(--mustard)' }}>Please note:</strong> Access to the auctions requires membership in the Facebook group, and bid amounts may have changed since this page was last updated.
+          </div>
           {lotCount > 0 && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 18 }}>
-              <span style={pillStyle}>{auctions.length} auction{auctions.length === 1 ? '' : 's'}</span>
-              <span style={pillStyle}>{lotCount} lot{lotCount === 1 ? '' : 's'}</span>
+              <span style={pillStyle}>{lotCount} card{lotCount === 1 ? '' : 's'} up for bid</span>
             </div>
           )}
         </div>
