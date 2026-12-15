@@ -26,6 +26,8 @@ export type PublicLot = {
   /** Facebook group the lot's auction is posted in. */
   groupName: string | null;
   groupUrl: string | null;
+  /** Picture of recent sold values + the live bid, when the seller added comps. */
+  valuesUrl: string | null;
 };
 
 export type PublicAuction = {
@@ -41,7 +43,7 @@ export type PublicAuctionsData = {
   auctions: PublicAuction[];
 };
 
-type ListingRow = {
+export type ListingRow = {
   id: string;
   title: string | null;
   description: string | null;
@@ -69,7 +71,7 @@ type LotRow = {
   ending_soon?: boolean | null;
 };
 
-function admin() {
+export function admin() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
@@ -85,7 +87,7 @@ export function publicBidderName(name: string | null | undefined): string | null
   return `${parts[0]} ${parts[parts.length - 1].charAt(0).toUpperCase()}.`;
 }
 
-function conditionLabel(l: ListingRow | undefined): string {
+export function conditionLabel(l: ListingRow | undefined): string {
   if (!l) return '';
   if (l.condition_type === 'graded') {
     return [l.grading_company, l.grade].filter(Boolean).join(' ') || 'Graded';
@@ -93,7 +95,7 @@ function conditionLabel(l: ListingRow | undefined): string {
   return l.raw_grade || 'Raw';
 }
 
-function lotTitle(lot: LotRow, l: ListingRow | undefined): string {
+export function lotTitle(lot: Pick<LotRow, 'lot_number'>, l: ListingRow | undefined): string {
   if (!l) return `Lot #${lot.lot_number}`;
   const label = [
     l.year ? String(l.year) : '',
@@ -166,6 +168,19 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
   }
   const lots = (lotRows || []) as LotRow[];
 
+  // Lots the seller added recent values for. A database without the table yet
+  // (migration not run) just shows no links.
+  const withValues = new Set<string>();
+  const lotIds = lots.map(l => l.id);
+  for (let i = 0; i < lotIds.length; i += 200) {
+    const { data, error } = await db
+      .from('fb_lot_value_reports')
+      .select('lot_id')
+      .in('lot_id', lotIds.slice(i, i + 200));
+    if (error) break;
+    for (const r of (data || []) as { lot_id: string }[]) withValues.add(r.lot_id);
+  }
+
   const listingIds = Array.from(new Set(lots.map(l => l.listing_id).filter((x): x is string => !!x)));
   const listingsById = new Map<string, ListingRow>();
   for (let i = 0; i < listingIds.length; i += 200) {
@@ -208,6 +223,9 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
               endingSoon: l.ending_soon === true && l.status === 'open',
               groupName,
               groupUrl,
+              valuesUrl: withValues.has(l.id)
+                ? `/seller/${encodeURIComponent(base.seller.handle)}/auctions/values/${l.id}`
+                : null,
             };
           }),
       };

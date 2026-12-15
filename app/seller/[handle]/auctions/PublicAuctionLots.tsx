@@ -116,6 +116,10 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
               lot={l}
               closed={!!cd?.over}
               onOpenPhoto={idx => setLightbox({ photos: l.photos, idx, title: l.title })}
+              // Minute-stamped so a reopened picture shows the latest high bid.
+              onOpenValues={() => l.valuesUrl && setLightbox({
+                photos: [`${l.valuesUrl}?t=${Math.floor(Date.now() / 60_000)}`], idx: 0, title: `${l.title} — recent values`,
+              })}
             />
           );
         })}
@@ -157,10 +161,11 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
   );
 }
 
-function LotCard({ lot, closed, onOpenPhoto }: {
+function LotCard({ lot, closed, onOpenPhoto, onOpenValues }: {
   lot: PublicLot;
   closed: boolean;
   onOpenPhoto: (idx: number) => void;
+  onOpenValues: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const sold = lot.status === 'sold' || lot.status === 'paid';
@@ -267,6 +272,13 @@ function LotCard({ lot, closed, onOpenPhoto }: {
             )}
           </div>
         </div>
+
+        {lot.valuesUrl && (
+          <button type="button" onClick={onOpenValues} className="btn btn-ghost btn-sm"
+            style={{ textAlign: 'center', justifyContent: 'center', width: '100%' }}>
+            📈 Recent values
+          </button>
+        )}
 
         {lot.bidUrl && !sold && !closed ? (
           <a href={lot.bidUrl} target="_blank" rel="noopener noreferrer" className="btn btn-primary" style={{ textAlign: 'center', justifyContent: 'center' }}>
