@@ -67,7 +67,7 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
   // time and order so the default sort is "ending soonest".
   const shown = useMemo(() => {
     const all = auctions.flatMap((a, ai) => a.lots.map(l => ({ ...l, endsAt: a.endsAt, auctionIdx: ai })));
-    const filtered = all.filter(l => !q || `${l.title} ${l.description || ''} ${l.conditionLabel}`.toLowerCase().includes(q));
+    const filtered = all.filter(l => !q || `${l.title} ${l.description || ''} ${l.conditionLabel} ${l.groupName || ''}`.toLowerCase().includes(q));
     return filtered.sort((x, y) => {
       if (sort === 'bid-desc') return (y.highBid ?? -1) - (x.highBid ?? -1);
       if (sort === 'bid-asc') return (x.highBid ?? x.startingBid ?? 0) - (y.highBid ?? y.startingBid ?? 0);
@@ -228,6 +228,18 @@ function LotCard({ lot, closed, onOpenPhoto }: {
         <h3 className="display" style={{ margin: 0, fontSize: 15, color: 'var(--plum)', lineHeight: 1.25 }}>{lot.title}</h3>
         {lot.conditionLabel && (
           <div className="eyebrow" style={{ fontSize: 10, color: 'var(--orange)' }}>{lot.conditionLabel}</div>
+        )}
+        {lot.groupName && (
+          <div style={{ fontSize: 12, color: 'var(--ink-soft)' }}>
+            <span style={statLabel}>Group </span>
+            {lot.groupUrl ? (
+              <a href={lot.groupUrl} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--teal)', fontWeight: 700 }}>
+                {lot.groupName} ↗
+              </a>
+            ) : (
+              <span style={{ fontWeight: 700 }}>{lot.groupName}</span>
+            )}
+          </div>
         )}
         {desc && (
           <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-soft)', lineHeight: 1.45, whiteSpace: 'pre-line' }}>

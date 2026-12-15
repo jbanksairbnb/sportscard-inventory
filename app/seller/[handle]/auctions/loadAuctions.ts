@@ -23,6 +23,9 @@ export type PublicLot = {
   bidUrl: string | null;
   /** Seller ticked "Ending soon" for this lot on /fb-auctions. */
   endingSoon: boolean;
+  /** Facebook group the lot's auction is posted in. */
+  groupName: string | null;
+  groupUrl: string | null;
 };
 
 export type PublicAuction = {
@@ -124,13 +127,17 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
 
   const { data: auctionRows } = await db
     .from('fb_auctions')
-    .select('id, title, post_url, ends_at, created_at')
+    .select('id, title, post_url, ends_at, created_at, fb_groups(name, url)')
     .eq('user_id', seller.user_id)
     .eq('status', 'live')
     .order('ends_at', { ascending: true, nullsFirst: false })
     .order('created_at', { ascending: false });
 
-  const auctions = (auctionRows || []) as { id: string; title: string; post_url: string | null; ends_at: string | null }[];
+  type GroupRef = { name: string | null; url: string | null };
+  const auctions = (auctionRows || []) as unknown as {
+    id: string; title: string; post_url: string | null; ends_at: string | null;
+    fb_groups: GroupRef | GroupRef[] | null;
+  }[];
   const base = {
     seller: {
       handle: seller.handle as string,
@@ -173,6 +180,9 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
     ...base,
     auctions: auctions.map(a => {
       const postUrl = safeUrl(a.post_url);
+      const group = Array.isArray(a.fb_groups) ? a.fb_groups[0] : a.fb_groups;
+      const groupName = group?.name?.trim() || null;
+      const groupUrl = groupName ? safeUrl(group?.url) : null;
       return {
         id: a.id,
         title: a.title,
@@ -196,6 +206,8 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
               status: l.status,
               bidUrl: safeUrl(l.comment_url) || postUrl,
               endingSoon: l.ending_soon === true && l.status === 'open',
+              groupName,
+              groupUrl,
             };
           }),
       };
