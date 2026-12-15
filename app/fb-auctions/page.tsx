@@ -42,8 +42,12 @@ type AuctionRow = {
   post_url: string | null;
   ends_at: string | null;
   created_at: string;
+  group_id: string | null;
+  fb_groups?: { name: string } | null;
   fb_auction_lots: LotRow[];
 };
+
+type FbGroup = { id: string; name: string };
 
 const STATUS_FILTERS = ['live', 'draft', 'ended', 'settled', 'all'] as const;
 type StatusFilter = typeof STATUS_FILTERS[number];
@@ -128,6 +132,8 @@ export default function FbAuctionsPage() {
   const [editBuffer, setEditBuffer] = useState<Record<string, Partial<LotRow>>>({});
   const [savingLots, setSavingLots] = useState<Set<string>>(new Set());
   const [savingPostUrls, setSavingPostUrls] = useState<Set<string>>(new Set());
+  const [savingGroups, setSavingGroups] = useState<Set<string>>(new Set());
+  const [fbGroups, setFbGroups] = useState<FbGroup[]>([]);
   const [lotStats, setLotStats] = useState<Map<string, LotBidStats>>(new Map());
   // lot_id → set of identity keys for every bidder ever recorded on that lot
   // (from the bid-event log). Drives the "Unique bidders" snapshot, which counts
@@ -163,17 +169,19 @@ export default function FbAuctionsPage() {
       setUserId(user.id);
       supabase.from('user_profiles').select('handle').eq('user_id', user.id).maybeSingle()
         .then(({ data }) => setSellerHandle((data?.handle as string | null) || null));
+      supabase.from('fb_groups').select('id, name').eq('user_id', user.id).order('name')
+        .then(({ data }) => setFbGroups((data || []) as FbGroup[]));
       // Auctions: try the bidder-aware select first; fall back if `bidder_id` column doesn't exist yet.
       let aucData: AuctionRow[] = [];
       const { data: aucWithBidder, error: aucErr } = await supabase
         .from('fb_auctions')
-        .select('id, title, status, post_url, ends_at, created_at, fb_auction_lots(id, lot_number, listing_id, current_bid, bidder_name, bidder_fb_handle, bidder_id, status, listing:listings(title, year, brand, card_number, player))')
+        .select('id, title, status, post_url, ends_at, created_at, group_id, fb_groups(name), fb_auction_lots(id, lot_number, listing_id, current_bid, bidder_name, bidder_fb_handle, bidder_id, status, listing:listings(title, year, brand, card_number, player))')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false });
       if (aucErr) {
         const fallback = await supabase
           .from('fb_auctions')
-          .select('id, title, status, post_url, ends_at, created_at, fb_auction_lots(id, lot_number, listing_id, current_bid, bidder_name, bidder_fb_handle, status, listing:listings(title, year, brand, card_number, player))')
+          .select('id, title, status, post_url, ends_at, created_at, group_id, fb_groups(name), fb_auction_lots(id, lot_number, listing_id, current_bid, bidder_name, bidder_fb_handle, status, listing:listings(title, year, brand, card_number, player))')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false });
         aucData = (fallback.data || []).map((a: { fb_auction_lots?: unknown[] }) => ({
@@ -689,6 +697,35 @@ export default function FbAuctionsPage() {
     setAuctions(prev => prev.map(a => a.id === auctionId ? { ...a, post_url: trimmed } : a));
   }
 
+  // Set (or clear, with an empty name) the Facebook group an auction is
+  // posted in. Reuses one of the seller's saved groups when the name matches,
+  // otherwise saves the name as a new group.
+  async function saveGroup(auctionId: string, name: string) {
+    const supabase = createClient();
+    const trimmed = name.trim();
+    setSavingGroups(prev => new Set(prev).add(auctionId));
+    const done = () => setSavingGroups(prev => { const next = new Set(prev); next.delete(auctionId); return next; });
+    let group: FbGroup | null = null;
+    if (trimmed) {
+      group = fbGroups.find(g => g.name.trim().toLowerCase() === trimmed.toLowerCase()) || null;
+      if (!group) {
+        if (!userId) { done(); return; }
+        const { data, error } = await supabase.from('fb_groups')
+          .insert({ user_id: userId, name: trimmed }).select('id, name').single();
+        if (error || !data) { done(); alert(error?.message || 'Could not save the group.'); return; }
+        group = data as FbGroup;
+        const added = group;
+        setFbGroups(prev => [...prev, added].sort((x, y) => x.name.localeCompare(y.name)));
+      }
+    }
+    const { error } = await supabase.from('fb_auctions').update({ group_id: group?.id ?? null }).eq('id', auctionId);
+    done();
+    if (error) { alert(error.message); return; }
+    setAuctions(prev => prev.map(a => a.id === auctionId
+      ? { ...a, group_id: group?.id ?? null, fb_groups: group ? { name: group.name } : null }
+      : a));
+  }
+
   // Mirror the detail-page derivation: once an auction is past draft, its
   // top-level status follows the lot states.
   function deriveAuctionStatus(currentStatus: Status, ls: LotRow[]): Status {
@@ -762,6 +799,9 @@ export default function FbAuctionsPage() {
 
   return (
     <div style={{ minHeight: '100vh' }}>
+      <datalist id="fb-group-names">
+        {fbGroups.map(g => <option key={g.id} value={g.name} />)}
+      </datalist>
       <header style={{
         position: 'sticky', top: 0, zIndex: 50,
         background: 'rgba(248,236,208,0.96)', backdropFilter: 'blur(8px)',
@@ -943,6 +983,22 @@ export default function FbAuctionsPage() {
                       </>
                     ) : (
                       <PostUrlInput auctionId={a.id} onSave={savePostUrl} saving={savingPostUrls.has(a.id)} />
+                    )}
+                  </div>
+
+                  {/* FB group — shown on the public auctions page; editable any time */}
+                  <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="eyebrow" style={{ fontSize: 9.5, color: 'var(--orange)', whiteSpace: 'nowrap' }}>FB GROUP</span>
+                    {a.group_id && a.fb_groups?.name ? (
+                      <>
+                        <span style={{ fontSize: 11.5, color: 'var(--plum)', fontWeight: 700, flex: 1, minWidth: 0 }}>
+                          👥 {a.fb_groups.name}
+                        </span>
+                        <button onClick={() => saveGroup(a.id, '')} className="btn btn-ghost btn-sm" title="Clear group"
+                          disabled={savingGroups.has(a.id)}>✕</button>
+                      </>
+                    ) : (
+                      <GroupInput auctionId={a.id} onSave={saveGroup} saving={savingGroups.has(a.id)} />
                     )}
                   </div>
 
@@ -1226,6 +1282,23 @@ function PostUrlInput({ auctionId, onSave, saving }: { auctionId: string; onSave
       <input type="text" value={val} onChange={e => setVal(e.target.value)}
         onBlur={() => { if (val.trim()) onSave(auctionId, val); }}
         placeholder="Paste FB post URL — saves on blur"
+        style={{ flex: 1, padding: '4px 8px', fontSize: 11.5, border: '1.5px solid var(--plum)', borderRadius: 4, background: 'var(--cream)', color: 'var(--plum)', fontFamily: 'var(--font-body)' }} />
+      {saving && <span className="mono" style={{ fontSize: 10, color: 'var(--ink-mute)' }}>saving…</span>}
+    </div>
+  );
+}
+
+function GroupInput({ auctionId, onSave, saving }: { auctionId: string; onSave: (id: string, name: string) => void; saving: boolean }) {
+  const [val, setVal] = useState('');
+  const save = () => { if (val.trim() && !saving) onSave(auctionId, val); };
+  return (
+    <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 0 }}>
+      <input type="text" value={val} onChange={e => setVal(e.target.value)}
+        list="fb-group-names"
+        onBlur={save}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save(); } }}
+        placeholder="Type FB group name — saves on Enter or blur"
+        aria-label="Facebook group name"
         style={{ flex: 1, padding: '4px 8px', fontSize: 11.5, border: '1.5px solid var(--plum)', borderRadius: 4, background: 'var(--cream)', color: 'var(--plum)', fontFamily: 'var(--font-body)' }} />
       {saving && <span className="mono" style={{ fontSize: 10, color: 'var(--ink-mute)' }}>saving…</span>}
     </div>
