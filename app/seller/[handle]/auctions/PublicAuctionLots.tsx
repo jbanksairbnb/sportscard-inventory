@@ -72,12 +72,17 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
       if (sort === 'bid-desc') return (y.highBid ?? -1) - (x.highBid ?? -1);
       if (sort === 'bid-asc') return (x.highBid ?? x.startingBid ?? 0) - (y.highBid ?? y.startingBid ?? 0);
       if (sort === 'no-bids') return Number(x.highBid !== null) - Number(y.highBid !== null);
-      return x.auctionIdx - y.auctionIdx || x.lotNumber - y.lotNumber;
+      return Number(y.endingSoon) - Number(x.endingSoon) || x.auctionIdx - y.auctionIdx || x.lotNumber - y.lotNumber;
     });
   }, [auctions, q, sort]);
 
   return (
     <>
+      <style>{`
+        @keyframes sc-ending-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
+        .sc-ending-soon { animation: sc-ending-pulse 1.6s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .sc-ending-soon { animation: none; } }
+      `}</style>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 24 }}>
         <input
           type="search"
@@ -152,7 +157,11 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
   );
 }
 
-function LotCard({ lot, closed, onOpenPhoto }: { lot: PublicLot; closed: boolean; onOpenPhoto: (idx: number) => void }) {
+function LotCard({ lot, closed, onOpenPhoto }: {
+  lot: PublicLot;
+  closed: boolean;
+  onOpenPhoto: (idx: number) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const sold = lot.status === 'sold' || lot.status === 'paid';
   const hasBid = lot.highBid !== null;
@@ -167,6 +176,24 @@ function LotCard({ lot, closed, onOpenPhoto }: { lot: PublicLot; closed: boolean
           background: 'var(--mustard)', color: 'var(--plum)', fontWeight: 800, fontSize: 11,
           padding: '4px 10px', borderRadius: 100, letterSpacing: '0.08em',
         }}>{lot.status === 'paid' ? 'SOLD' : 'ENDED'}</span>
+      )}
+      {!sold && closed && (
+        <span style={{
+          position: 'absolute', top: 10, right: 10, zIndex: 2,
+          background: 'var(--ink-mute)', color: 'var(--cream)', fontWeight: 800, fontSize: 11,
+          padding: '4px 10px', borderRadius: 100, letterSpacing: '0.08em',
+        }}>ENDED</span>
+      )}
+      {!sold && !closed && lot.endingSoon && (
+        <span className="sc-ending-soon" style={{
+          position: 'absolute', top: 10, left: 10, zIndex: 2,
+          display: 'flex', alignItems: 'center', gap: 8,
+          background: 'var(--rust)', color: 'var(--cream)', fontWeight: 800, fontSize: 10.5,
+          padding: '6px 10px', borderRadius: 100, letterSpacing: '0.05em', whiteSpace: 'nowrap',
+          boxShadow: '0 2px 8px rgba(42,20,52,0.35)',
+        }}>
+          🔥 ENDING SOON
+        </span>
       )}
 
       <button

@@ -21,6 +21,8 @@ export type PublicLot = {
   leader: string | null;
   status: 'open' | 'sold' | 'no_sale' | 'paid';
   bidUrl: string | null;
+  /** Seller ticked "Ending soon" for this lot on /fb-auctions. */
+  endingSoon: boolean;
 };
 
 export type PublicAuction = {
@@ -61,6 +63,7 @@ type LotRow = {
   bidder_name: string | null;
   status: PublicLot['status'];
   comment_url: string | null;
+  ending_soon?: boolean | null;
 };
 
 function admin() {
@@ -137,11 +140,23 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
   };
   if (auctions.length === 0) return { ...base, auctions: [] };
 
-  const { data: lotRows } = await db
+  const LOT_COLS = 'id, auction_id, listing_id, lot_number, starting_bid, current_bid, bidder_name, status, comment_url';
+  const auctionIds = auctions.map(a => a.id);
+  const withFlag = await db
     .from('fb_auction_lots')
-    .select('id, auction_id, listing_id, lot_number, starting_bid, current_bid, bidder_name, status, comment_url')
-    .in('auction_id', auctions.map(a => a.id))
+    .select(`${LOT_COLS}, ending_soon`)
+    .in('auction_id', auctionIds)
     .order('lot_number', { ascending: true });
+  let lotRows: unknown[] | null = withFlag.data;
+  // Database without the ending_soon column yet: load lots without the flag.
+  if (withFlag.error) {
+    const plain = await db
+      .from('fb_auction_lots')
+      .select(LOT_COLS)
+      .in('auction_id', auctionIds)
+      .order('lot_number', { ascending: true });
+    lotRows = plain.data;
+  }
   const lots = (lotRows || []) as LotRow[];
 
   const listingIds = Array.from(new Set(lots.map(l => l.listing_id).filter((x): x is string => !!x)));
@@ -180,6 +195,7 @@ export const loadAuctions = cache(async (handle: string): Promise<PublicAuctions
               leader: hasBid ? publicBidderName(l.bidder_name) : null,
               status: l.status,
               bidUrl: safeUrl(l.comment_url) || postUrl,
+              endingSoon: l.ending_soon === true && l.status === 'open',
             };
           }),
       };
