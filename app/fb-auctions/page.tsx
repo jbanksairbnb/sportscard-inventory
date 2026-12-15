@@ -134,6 +134,8 @@ export default function FbAuctionsPage() {
   // everyone who bid — not just the current/winning high bidder.
   const [bidderKeysByLot, setBidderKeysByLot] = useState<Map<string, Set<string>>>(new Map());
   const [userId, setUserId] = useState<string | null>(null);
+  // Lots the seller flagged "Ending soon" (shown as a badge on the public page).
+  const [endingSoonLots, setEndingSoonLots] = useState<Set<string>>(new Set());
   // Seller's public handle — drives the shareable /seller/<handle>/auctions link.
   const [sellerHandle, setSellerHandle] = useState<string | null>(null);
   const [bidders, setBidders] = useState<BidderRow[]>([]);
@@ -239,6 +241,23 @@ export default function FbAuctionsPage() {
         keysByLot.set(e.lot_id, set);
       }
       setBidderKeysByLot(keysByLot);
+      // "Ending soon" flags, read on their own so a database without the
+      // ending_soon column yet still loads the page (the toggle then reports
+      // the missing column when used).
+      const lotIds = aucData.flatMap(a => (a.fb_auction_lots || []).map(l => l.id));
+      if (lotIds.length > 0) {
+        const flagged = new Set<string>();
+        for (let i = 0; i < lotIds.length; i += 200) {
+          const { data: flagRows, error: flagErr } = await supabase
+            .from('fb_auction_lots')
+            .select('id')
+            .in('id', lotIds.slice(i, i + 200))
+            .eq('ending_soon', true);
+          if (flagErr) break;
+          for (const r of (flagRows || []) as { id: string }[]) flagged.add(r.id);
+        }
+        setEndingSoonLots(flagged);
+      }
       // Imported historical FB auction sales (won) — fold into Sales $.
       const { data: histRows } = await supabase
         .from('historical_transactions')
@@ -679,6 +698,16 @@ export default function FbAuctionsPage() {
     if (ls.some(l => l.status === 'sold')) return 'ended';
     return 'settled';
   }
+  async function toggleEndingSoon(lotId: string, next: boolean) {
+    const supabase = createClient();
+    setEndingSoonLots(prev => { const n = new Set(prev); if (next) n.add(lotId); else n.delete(lotId); return n; });
+    const { error } = await supabase.from('fb_auction_lots').update({ ending_soon: next }).eq('id', lotId);
+    if (error) {
+      setEndingSoonLots(prev => { const n = new Set(prev); if (next) n.delete(lotId); else n.add(lotId); return n; });
+      alert('Could not update "Ending soon": ' + error.message);
+    }
+  }
+
   async function setLotStatus(auctionId: string, lotId: string, next: LotRow['status']) {
     const supabase = createClient();
     const target = auctions.find(a => a.id === auctionId);
@@ -978,6 +1007,20 @@ export default function FbAuctionsPage() {
                                     }}>
                                     + bid
                                   </button>
+                                  {lot.status === 'open' && (
+                                    <label title="Show an Ending soon badge on this card on your public auctions page"
+                                      className="mono" style={{
+                                        display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer',
+                                        fontSize: 10, fontWeight: 700,
+                                        color: endingSoonLots.has(lot.id) ? 'var(--rust)' : 'var(--ink-mute)',
+                                      }}>
+                                      <input type="checkbox"
+                                        checked={endingSoonLots.has(lot.id)}
+                                        onChange={e => toggleEndingSoon(lot.id, e.target.checked)}
+                                        style={{ margin: 0, accentColor: 'var(--rust)', cursor: 'pointer' }} />
+                                      🔥 Ending soon
+                                    </label>
+                                  )}
                                 </div>
                               </div>
                               <input type="text" inputMode="decimal"

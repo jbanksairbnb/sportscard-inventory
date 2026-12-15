@@ -10,29 +10,25 @@ import type { PublicAuction, PublicLot } from './loadAuctions';
 // so bidders watching the page see high bids move without reloading.
 
 const REFRESH_MS = 60_000;
-// Cards get an "Ending soon" badge once their auction is inside this window.
-const ENDING_SOON_MS = 2 * 60 * 60 * 1000;
 
 function fmtMoney(n: number | null | undefined): string {
   if (n === null || n === undefined) return '—';
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: n % 1 === 0 ? 0 : 2 }).format(n);
 }
 
-function countdown(endsAt: string | null, now: number): { text: string; short: string; urgent: boolean; over: boolean } | null {
+function countdown(endsAt: string | null, now: number): { text: string; urgent: boolean; over: boolean } | null {
   if (!endsAt) return null;
   const end = new Date(endsAt).getTime();
   if (Number.isNaN(end)) return null;
   const ms = end - now;
-  if (ms <= 0) return { text: 'Bidding closed', short: 'Ended', urgent: true, over: true };
+  if (ms <= 0) return { text: 'Bidding closed', urgent: true, over: true };
   const s = Math.floor(ms / 1000);
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
   const text = d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`;
-  // Compact form for the card badge: whole minutes, or "<1m" at the very end.
-  const short = h > 0 || d > 0 ? `${d * 24 + h}h ${m}m` : m > 0 ? `${m}m` : '<1m';
-  return { text, short, urgent: ms < ENDING_SOON_MS, over: false };
+  return { text, urgent: ms < 60 * 60 * 1000, over: false };
 }
 
 type SortKey = 'lot' | 'bid-desc' | 'bid-asc' | 'no-bids';
@@ -76,7 +72,7 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
       if (sort === 'bid-desc') return (y.highBid ?? -1) - (x.highBid ?? -1);
       if (sort === 'bid-asc') return (x.highBid ?? x.startingBid ?? 0) - (y.highBid ?? y.startingBid ?? 0);
       if (sort === 'no-bids') return Number(x.highBid !== null) - Number(y.highBid !== null);
-      return x.auctionIdx - y.auctionIdx || x.lotNumber - y.lotNumber;
+      return Number(y.endingSoon) - Number(x.endingSoon) || x.auctionIdx - y.auctionIdx || x.lotNumber - y.lotNumber;
     });
   }, [auctions, q, sort]);
 
@@ -119,7 +115,6 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
               key={l.id}
               lot={l}
               closed={!!cd?.over}
-              endingSoonText={cd && cd.urgent && !cd.over ? cd.short : null}
               onOpenPhoto={idx => setLightbox({ photos: l.photos, idx, title: l.title })}
             />
           );
@@ -162,11 +157,9 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
   );
 }
 
-function LotCard({ lot, closed, endingSoonText, onOpenPhoto }: {
+function LotCard({ lot, closed, onOpenPhoto }: {
   lot: PublicLot;
   closed: boolean;
-  /** Time left while the auction is inside the ending-soon window, else null. */
-  endingSoonText: string | null;
   onOpenPhoto: (idx: number) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -191,16 +184,15 @@ function LotCard({ lot, closed, endingSoonText, onOpenPhoto }: {
           padding: '4px 10px', borderRadius: 100, letterSpacing: '0.08em',
         }}>ENDED</span>
       )}
-      {!sold && !closed && endingSoonText && (
+      {!sold && !closed && lot.endingSoon && (
         <span className="sc-ending-soon" style={{
-          position: 'absolute', top: 10, left: 10, right: 10, zIndex: 2,
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+          position: 'absolute', top: 10, left: 10, zIndex: 2,
+          display: 'flex', alignItems: 'center', gap: 8,
           background: 'var(--rust)', color: 'var(--cream)', fontWeight: 800, fontSize: 10.5,
           padding: '6px 10px', borderRadius: 100, letterSpacing: '0.05em', whiteSpace: 'nowrap',
           boxShadow: '0 2px 8px rgba(42,20,52,0.35)',
         }}>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>🔥 ENDING SOON</span>
-          <span className="mono" style={{ fontWeight: 700, letterSpacing: 0, flex: '0 0 auto' }}>{endingSoonText}</span>
+          🔥 ENDING SOON
         </span>
       )}
 
