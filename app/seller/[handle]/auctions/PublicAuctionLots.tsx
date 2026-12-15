@@ -31,13 +31,6 @@ function countdown(endsAt: string | null, now: number): { text: string; urgent: 
   return { text, urgent: ms < 60 * 60 * 1000, over: false };
 }
 
-function fmtEnd(endsAt: string | null): string {
-  if (!endsAt) return '';
-  const d = new Date(endsAt);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-}
-
 type SortKey = 'lot' | 'bid-desc' | 'bid-asc' | 'no-bids';
 
 export default function PublicAuctionLots({ auctions }: { auctions: PublicAuction[] }) {
@@ -70,16 +63,18 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
   }, [lightbox]);
 
   const q = query.trim().toLowerCase();
-  const shown = useMemo(() => auctions.map(a => {
-    let lots = a.lots.filter(l => !q || `${l.lotNumber} ${l.title} ${l.description || ''} ${l.conditionLabel}`.toLowerCase().includes(q));
-    lots = [...lots].sort((x, y) => {
-      if (sort === 'bid-desc') return (y.highBid ?? -1) - (x.highBid ?? -1) || x.lotNumber - y.lotNumber;
-      if (sort === 'bid-asc') return (x.highBid ?? x.startingBid ?? 0) - (y.highBid ?? y.startingBid ?? 0) || x.lotNumber - y.lotNumber;
-      if (sort === 'no-bids') return Number(x.highBid !== null) - Number(y.highBid !== null) || x.lotNumber - y.lotNumber;
-      return x.lotNumber - y.lotNumber;
+  // One flat grid across all live auctions; each lot keeps its auction's end
+  // time and order so the default sort is "ending soonest".
+  const shown = useMemo(() => {
+    const all = auctions.flatMap((a, ai) => a.lots.map(l => ({ ...l, endsAt: a.endsAt, auctionIdx: ai })));
+    const filtered = all.filter(l => !q || `${l.title} ${l.description || ''} ${l.conditionLabel}`.toLowerCase().includes(q));
+    return filtered.sort((x, y) => {
+      if (sort === 'bid-desc') return (y.highBid ?? -1) - (x.highBid ?? -1);
+      if (sort === 'bid-asc') return (x.highBid ?? x.startingBid ?? 0) - (y.highBid ?? y.startingBid ?? 0);
+      if (sort === 'no-bids') return Number(x.highBid !== null) - Number(y.highBid !== null);
+      return x.auctionIdx - y.auctionIdx || x.lotNumber - y.lotNumber;
     });
-    return { ...a, lots };
-  }).filter(a => a.lots.length > 0), [auctions, q, sort]);
+  }, [auctions, q, sort]);
 
   return (
     <>
@@ -88,12 +83,12 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
           type="search"
           value={query}
           onChange={e => setQuery(e.target.value)}
-          placeholder="Search player, year, set, lot #…"
+          placeholder="Search player, year, set…"
           aria-label="Search lots"
           style={{ ...controlStyle, flex: '1 1 260px', minWidth: 0 }}
         />
         <select value={sort} onChange={e => setSort(e.target.value as SortKey)} aria-label="Sort lots" style={controlStyle}>
-          <option value="lot">Sort: Lot #</option>
+          <option value="lot">Sort: Ending soonest</option>
           <option value="bid-desc">Highest bid first</option>
           <option value="bid-asc">Lowest price first</option>
           <option value="no-bids">No bids yet first</option>
@@ -107,54 +102,19 @@ export default function PublicAuctionLots({ auctions }: { auctions: PublicAuctio
         </div>
       )}
 
-      {shown.map(a => {
-        const cd = now === null ? null : countdown(a.endsAt, now);
-        const endLabel = fmtEnd(a.endsAt);
-        return (
-          <section key={a.id} style={{ marginBottom: 40 }}>
-            <div style={{
-              display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
-              padding: '14px 18px', marginBottom: 16, borderRadius: 12,
-              background: 'var(--paper)', border: '2px solid var(--plum)',
-            }}>
-              <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-                <h2 className="display" style={{ margin: 0, fontSize: 22, color: 'var(--plum)', lineHeight: 1.15 }}>{a.title}</h2>
-                {endLabel && (
-                  <div style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 4 }}>Ends {endLabel}</div>
-                )}
-              </div>
-              {cd && (
-                <div style={{
-                  padding: '8px 14px', borderRadius: 10, textAlign: 'center',
-                  background: cd.over ? 'var(--ink-mute)' : cd.urgent ? 'var(--rust)' : 'var(--teal)',
-                  color: 'var(--cream)',
-                }}>
-                  <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', opacity: 0.85 }}>
-                    {cd.over ? 'Auction' : 'Ends in'}
-                  </div>
-                  <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>{cd.text}</div>
-                </div>
-              )}
-              {a.postUrl && (
-                <a href={a.postUrl} target="_blank" rel="noopener noreferrer" className="btn btn-primary btn-sm">
-                  Open FB post ↗
-                </a>
-              )}
-            </div>
-
-            <div style={{ display: 'grid', gap: 18, gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' }}>
-              {a.lots.map(l => (
-                <LotCard
-                  key={l.id}
-                  lot={l}
-                  closed={!!cd?.over}
-                  onOpenPhoto={idx => setLightbox({ photos: l.photos, idx, title: l.title })}
-                />
-              ))}
-            </div>
-          </section>
-        );
-      })}
+      <div style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fill, minmax(min(230px, calc(50% - 7px)), 1fr))' }}>
+        {shown.map(l => {
+          const cd = now === null ? null : countdown(l.endsAt, now);
+          return (
+            <LotCard
+              key={l.id}
+              lot={l}
+              closed={!!cd?.over}
+              onOpenPhoto={idx => setLightbox({ photos: l.photos, idx, title: l.title })}
+            />
+          );
+        })}
+      </div>
 
       <p style={{ textAlign: 'center', fontSize: 12, color: 'var(--ink-mute)', marginTop: 8 }}>
         High bids update automatically. Bids are placed and confirmed in the Facebook comments.
@@ -201,11 +161,6 @@ function LotCard({ lot, closed, onOpenPhoto }: { lot: PublicLot; closed: boolean
 
   return (
     <article className="panel-bordered" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
-      <span style={{
-        position: 'absolute', top: 10, left: 10, zIndex: 2,
-        background: 'var(--plum)', color: 'var(--cream)', fontWeight: 700, fontSize: 12,
-        padding: '4px 10px', borderRadius: 100, letterSpacing: '0.04em',
-      }}>LOT #{lot.lotNumber}</span>
       {sold && (
         <span style={{
           position: 'absolute', top: 10, right: 10, zIndex: 2,
@@ -242,8 +197,8 @@ function LotCard({ lot, closed, onOpenPhoto }: { lot: PublicLot; closed: boolean
         </div>
       )}
 
-      <div style={{ padding: '12px 16px 16px', flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <h3 className="display" style={{ margin: 0, fontSize: 16, color: 'var(--plum)', lineHeight: 1.25 }}>{lot.title}</h3>
+      <div style={{ padding: '12px 14px 14px', flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <h3 className="display" style={{ margin: 0, fontSize: 15, color: 'var(--plum)', lineHeight: 1.25 }}>{lot.title}</h3>
         {lot.conditionLabel && (
           <div className="eyebrow" style={{ fontSize: 10, color: 'var(--orange)' }}>{lot.conditionLabel}</div>
         )}
@@ -260,21 +215,17 @@ function LotCard({ lot, closed, onOpenPhoto }: { lot: PublicLot; closed: boolean
         )}
 
         <div style={{
-          marginTop: 'auto', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8,
-          padding: '10px 12px', borderRadius: 10, background: 'var(--paper)', border: '1.5px solid var(--rule)',
+          marginTop: 'auto', padding: '8px 12px', borderRadius: 10,
+          background: 'var(--paper)', border: '1.5px solid var(--rule)',
         }}>
-          <div>
-            <div style={statLabel}>{sold ? 'Winning bid' : 'High bid'}</div>
-            <div className="display" style={{ fontSize: 22, color: hasBid ? 'var(--teal-deep)' : 'var(--ink-mute)', lineHeight: 1.1 }}>
+          <div style={statLabel}>{sold ? 'Winning bid' : 'High bid'}</div>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div className="display" style={{ fontSize: 22, color: hasBid ? 'var(--teal-deep)' : 'var(--ink-mute)', lineHeight: 1.15 }}>
               {hasBid ? fmtMoney(lot.highBid) : 'No bids'}
             </div>
             {lot.leader && (
-              <div style={{ fontSize: 12, color: 'var(--ink-soft)', marginTop: 2 }}>{lot.leader}</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-soft)' }}>{lot.leader}</div>
             )}
-          </div>
-          <div style={{ textAlign: 'right' }}>
-            <div style={statLabel}>Starting bid</div>
-            <div className="display" style={{ fontSize: 16, color: 'var(--plum)', lineHeight: 1.3 }}>{fmtMoney(lot.startingBid)}</div>
           </div>
         </div>
 
