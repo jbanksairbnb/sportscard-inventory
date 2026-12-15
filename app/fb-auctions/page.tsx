@@ -134,6 +134,8 @@ export default function FbAuctionsPage() {
   // everyone who bid — not just the current/winning high bidder.
   const [bidderKeysByLot, setBidderKeysByLot] = useState<Map<string, Set<string>>>(new Map());
   const [userId, setUserId] = useState<string | null>(null);
+  // Seller's public handle — drives the shareable /seller/<handle>/auctions link.
+  const [sellerHandle, setSellerHandle] = useState<string | null>(null);
   const [bidders, setBidders] = useState<BidderRow[]>([]);
   const [dupeWarnings, setDupeWarnings] = useState<Record<string, BidderRow[]>>({});
   const [historicalSales, setHistoricalSales] = useState<{ amount: number; occurred_at: string | null }[]>([]);
@@ -157,6 +159,8 @@ export default function FbAuctionsPage() {
       if (!user) { router.push('/login'); return; }
       { const _ss = await getSellerStatus(supabase, user.id); if (!_ss.canSell) { router.replace('/marketplace'); return; } if (!_ss.termsAccepted) { router.replace('/seller-terms'); return; } }
       setUserId(user.id);
+      supabase.from('user_profiles').select('handle').eq('user_id', user.id).maybeSingle()
+        .then(({ data }) => setSellerHandle((data?.handle as string | null) || null));
       // Auctions: try the bidder-aware select first; fall back if `bidder_id` column doesn't exist yet.
       let aucData: AuctionRow[] = [];
       const { data: aucWithBidder, error: aucErr } = await supabase
@@ -763,6 +767,8 @@ export default function FbAuctionsPage() {
       </datalist>
 
       <div style={{ maxWidth: 1280, margin: '0 auto', padding: '32px 28px 80px' }}>
+        <ShareAuctionsPanel handle={sellerHandle} liveCount={auctions.filter(a => a.status === 'live').length} />
+
         <section style={{ padding: '18px 22px', background: 'var(--paper)', border: '1.5px solid var(--rule)', borderRadius: 10, marginBottom: 24 }}>
           <div className="eyebrow" style={{ fontSize: 12, color: 'var(--orange)', fontWeight: 700, marginBottom: 8 }}>★ How it works ★</div>
           <ol style={{ margin: 0, paddingLeft: 22, fontSize: 13.5, lineHeight: 1.65, color: 'var(--ink-soft)' }}>
@@ -1180,6 +1186,43 @@ function PostUrlInput({ auctionId, onSave, saving }: { auctionId: string; onSave
         style={{ flex: 1, padding: '4px 8px', fontSize: 11.5, border: '1.5px solid var(--plum)', borderRadius: 4, background: 'var(--cream)', color: 'var(--plum)', fontFamily: 'var(--font-body)' }} />
       {saving && <span className="mono" style={{ fontSize: 10, color: 'var(--ink-mute)' }}>saving…</span>}
     </div>
+  );
+}
+
+// Public "live auctions" page for bidders: every lot in the seller's live
+// auctions with photo, description, high bid and a Bid Now link to Facebook.
+function ShareAuctionsPanel({ handle, liveCount }: { handle: string | null; liveCount: number }) {
+  const [origin, setOrigin] = useState('');
+  useEffect(() => { setOrigin(window.location.origin); }, []);
+  const url = handle && origin ? `${origin}/seller/${encodeURIComponent(handle)}/auctions` : '';
+  return (
+    <section style={{
+      padding: '16px 22px', marginBottom: 24, borderRadius: 10,
+      background: 'linear-gradient(135deg, var(--plum) 0%, var(--plum-deep) 100%)', color: 'var(--cream)',
+      display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap',
+    }}>
+      <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+        <div className="eyebrow" style={{ fontSize: 12, color: 'var(--mustard)', fontWeight: 700, marginBottom: 4 }}>★ Share with bidders ★</div>
+        {handle ? (
+          <>
+            <div style={{ fontSize: 13.5, color: 'var(--cream-warm)', lineHeight: 1.5 }}>
+              A public page of all your <strong>live</strong> auctions ({liveCount}) with photos, descriptions, high bids and a Bid Now button on every lot. Post it on Facebook. It updates as you record bids.
+            </div>
+            {url && <div className="mono" style={{ fontSize: 12, marginTop: 6, wordBreak: 'break-all', color: 'var(--cream)' }}>{url}</div>}
+          </>
+        ) : (
+          <div style={{ fontSize: 13.5, color: 'var(--cream-warm)', lineHeight: 1.5 }}>
+            Your account doesn&apos;t have a public seller handle yet, so a shareable live-auctions link isn&apos;t available.
+          </div>
+        )}
+      </div>
+      {url && (
+        <div style={{ display: 'flex', gap: 8 }}>
+          <CopyButton text={url} label="🔗 Copy link" />
+          <a href={url} target="_blank" rel="noopener noreferrer" className="btn btn-outline btn-sm" style={{ background: 'var(--cream)' }}>Preview ↗</a>
+        </div>
+      )}
+    </section>
   );
 }
 
