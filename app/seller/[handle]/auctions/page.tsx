@@ -85,11 +85,8 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
         color: 'var(--cream)', borderBottom: '4px solid var(--orange)',
       }}>
         <div style={{ maxWidth: 1280, margin: '0 auto', padding: '36px 20px 32px' }}>
-          <div className="eyebrow" style={{ fontSize: 12, color: 'var(--mustard)', fontWeight: 700, marginBottom: 10 }}>
+          <h1 className="eyebrow" style={{ margin: 0, fontSize: 'clamp(24px, 4.5vw, 40px)', lineHeight: 1.1, letterSpacing: '0.1em', color: 'var(--mustard)', fontWeight: 700 }}>
             ★ Live on Facebook ★
-          </div>
-          <h1 className="display" style={{ margin: 0, fontSize: 'clamp(28px, 5vw, 44px)', lineHeight: 1.05, color: 'var(--cream)' }}>
-            {seller.displayName}&apos;s Live Auctions
           </h1>
           <p style={{ margin: '12px 0 0', fontSize: 15, maxWidth: 640, color: 'var(--cream-warm)', lineHeight: 1.5 }}>
             {lotCount > 0
