@@ -5,6 +5,8 @@ import { notFound } from 'next/navigation';
 import SCLogo from '@/components/SCLogo';
 import { loadAuctions } from './loadAuctions';
 import PublicAuctionLots from './PublicAuctionLots';
+import { loadRecentSales } from './loadRecentSales';
+import RecentSales from './RecentSales';
 
 // Public, read-only page of a seller's LIVE Facebook auctions — the link a
 // seller drops in a Facebook post or group so bidders can browse every lot
@@ -45,7 +47,7 @@ export async function generateMetadata(props: { params: Promise<Params> }): Prom
 
 export default async function PublicAuctionsPage(props: { params: Promise<Params> }) {
   const { handle } = await props.params;
-  const data = await loadAuctions(handle);
+  const [data, recentSales] = await Promise.all([loadAuctions(handle), loadRecentSales(handle)]);
   if (!data) notFound();
 
   const { seller, auctions } = data;
@@ -120,6 +122,7 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
         ) : (
           <PublicAuctionLots auctions={auctions} />
         )}
+        <RecentSales sales={recentSales} />
       </main>
     </div>
   );
