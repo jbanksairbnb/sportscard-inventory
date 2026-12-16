@@ -41,7 +41,7 @@ export type PublicAuctionsData = {
   auctions: PublicAuction[];
 };
 
-type ListingRow = {
+export type ListingRow = {
   id: string;
   title: string | null;
   description: string | null;
@@ -69,7 +69,7 @@ type LotRow = {
   ending_soon?: boolean | null;
 };
 
-function admin() {
+export function admin() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
@@ -85,7 +85,7 @@ export function publicBidderName(name: string | null | undefined): string | null
   return `${parts[0]} ${parts[parts.length - 1].charAt(0).toUpperCase()}.`;
 }
 
-function conditionLabel(l: ListingRow | undefined): string {
+export function conditionLabel(l: ListingRow | undefined): string {
   if (!l) return '';
   if (l.condition_type === 'graded') {
     return [l.grading_company, l.grade].filter(Boolean).join(' ') || 'Graded';
@@ -93,7 +93,7 @@ function conditionLabel(l: ListingRow | undefined): string {
   return l.raw_grade || 'Raw';
 }
 
-function lotTitle(lot: LotRow, l: ListingRow | undefined): string {
+export function lotTitle(lot: Pick<LotRow, 'lot_number'>, l: ListingRow | undefined): string {
   if (!l) return `Lot #${lot.lot_number}`;
   const label = [
     l.year ? String(l.year) : '',
