@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import LotValuesModal from '@/components/LotValuesModal';
 import { getSellerStatus } from '@/lib/sellerGuard';
 import { applyOwnedTransition, setItemsOwned } from '@/lib/inventory';
 import { ITEMS_SLUG } from '@/lib/itemsSource';
@@ -137,6 +138,9 @@ export default function ManageFbAuctionPage() {
 
   const [paymentText, setPaymentText] = useState<string>('PayPal F&F to: your-paypal@email.com\nVenmo: @your-venmo');
   const [shippingByBuyer, setShippingByBuyer] = useState<Record<string, string>>({});
+  // Lots with a "Recent values" picture, and the lot whose editor is open.
+  const [lotsWithValues, setLotsWithValues] = useState<Set<string>>(new Set());
+  const [valuesLotId, setValuesLotId] = useState<string | null>(null);
 
   useEffect(() => {
     const supabase = createClient();
@@ -172,6 +176,11 @@ export default function ManageFbAuctionPage() {
           : { ...l, listing: l.listing_id ? (byId.get(l.listing_id) as Lot['listing'] | undefined) || null : null });
       }
       setLots(lotsRaw);
+      if (lotsRaw.length > 0) {
+        const { data: reports } = await supabase
+          .from('fb_lot_value_reports').select('lot_id').in('lot_id', lotsRaw.map(l => l.id));
+        setLotsWithValues(new Set(((reports || []) as { lot_id: string }[]).map(r => r.lot_id)));
+      }
       if (biddersRes.error) console.warn('fb_bidders not available:', biddersRes.error.message);
       setBidders((biddersRes.data || []) as BidderRow[]);
 
@@ -866,6 +875,11 @@ export default function ManageFbAuctionPage() {
                             color: 'var(--cream)', textTransform: 'uppercase',
                           }}>{lotStatusLabel(lot.status)}</span>
                           {lot.listing?.id && <CopyListingLink listingId={lot.listing.id} label="Public link" className="btn btn-outline btn-sm" />}
+                          <button type="button" onClick={() => setValuesLotId(lot.id)}
+                            className={lotsWithValues.has(lot.id) ? 'btn btn-outline btn-sm' : 'btn btn-ghost btn-sm'}
+                            title="Sold comps picture bidders can open from the live auctions page">
+                            📈 {lotsWithValues.has(lot.id) ? 'Recent values ✓' : 'Add recent values'}
+                          </button>
                         </div>
                         <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-mute)' }}>
                           {lot.listing?.year} {lot.listing?.brand} #{lot.listing?.card_number} {conditionNote(lot.listing) ? '· ' + conditionNote(lot.listing) : ''}
@@ -1097,6 +1111,26 @@ export default function ManageFbAuctionPage() {
           }}
         />
       )}
+
+      {valuesLotId && (() => {
+        const lot = lots.find(l => l.id === valuesLotId);
+        if (!lot) return null;
+        const bid = getLotValue(lot, 'current_bid');
+        return (
+          <LotValuesModal
+            lotId={lot.id}
+            userId={userId}
+            title={`Lot #${lot.lot_number} · ${lot.listing?.title || 'Listing missing'}`}
+            currentBid={bid !== null && bid !== undefined ? Number(bid) : null}
+            onClose={() => setValuesLotId(null)}
+            onSaved={has => setLotsWithValues(prev => {
+              const next = new Set(prev);
+              if (has) next.add(lot.id); else next.delete(lot.id);
+              return next;
+            })}
+          />
+        );
+      })()}
     </div>
   );
 }
