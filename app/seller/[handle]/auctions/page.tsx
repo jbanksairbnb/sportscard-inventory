@@ -61,7 +61,7 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
         borderBottom: '3px solid var(--plum)',
       }}>
         <div style={{ maxWidth: 1280, margin: '0 auto', padding: '10px 20px', display: 'flex', alignItems: 'center', gap: 16 }}>
-          <Link href={`/seller/${encodeURIComponent(seller.handle)}`} style={{ display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             {seller.avatarUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={seller.avatarUrl} alt={seller.displayName} width={52} height={52}
@@ -74,9 +74,8 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
             <span className="display" style={{ fontSize: 18, color: 'var(--plum)', lineHeight: 1.1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {seller.displayName}
             </span>
-          </Link>
+          </div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flex: '0 0 auto' }}>
-            <Link href={`/seller/${encodeURIComponent(seller.handle)}`} className="btn btn-ghost btn-sm">Shop →</Link>
             <SCLogo size={36} />
           </div>
         </div>
