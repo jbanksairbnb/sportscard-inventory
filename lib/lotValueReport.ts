@@ -237,10 +237,23 @@ export function computeValueStats(
   return { raw, recentCount: recent.length, recentAvg, all, graded, bid, bidVsRecent };
 }
 
-/** Sales for the image's list: newest first, at most `max`, plus how many didn't fit. */
-export function salesForList(sales: ValueSale[], max: number): { rows: ValueSale[]; more: number } {
+/**
+ * Sales for the image's list: newest first, at most `max`, plus how many
+ * didn't fit. `avg` is the average price of the listed sales (raw and graded
+ * alike) and `bidVsAvg` is (bid − avg) / avg; negative = bid is below.
+ */
+export function salesForList(
+  sales: ValueSale[], max: number, bid: number | null = null,
+): { rows: ValueSale[]; more: number; avg: number | null; bidVsAvg: number | null } {
   const sorted = sales.slice().sort((a, b) => b.date.localeCompare(a.date) || b.price - a.price);
-  return { rows: sorted.slice(0, max), more: Math.max(0, sorted.length - max) };
+  const rows = sorted.slice(0, max);
+  const listAvg = rows.length ? avg(rows.map(r => r.price)) : null;
+  return {
+    rows,
+    more: Math.max(0, sorted.length - max),
+    avg: listAvg,
+    bidVsAvg: bid !== null && listAvg ? (bid - listAvg) / listAvg : null,
+  };
 }
 
 export function fmtUsd(n: number, cents = false): string {

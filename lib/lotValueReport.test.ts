@@ -87,3 +87,13 @@ test('salesForList puts the newest first and caps the rows', () => {
   assert.equal(salesForList([], 10).rows.length, 0);
   assert.equal(salesForList(sales, 10).more, 0);
 });
+
+test('salesForList averages the listed sales and compares the bid', () => {
+  const s = (date: string, price: number): ValueSale => ({ date, price, grade: 'PSA 6', graded: true, title: null, venue: null, url: null });
+  const sales = [s('2026-12-13', 342), s('2026-12-06', 420), s('2026-12-06', 307.5), s('2026-11-19', 650), s('2026-11-18', 360), s('2026-11-08', 360.99), s('2025-01-01', 1)];
+  const out = salesForList(sales, 6, 200);
+  assert.equal(Math.round(out.avg! * 100) / 100, 406.75);
+  assert.equal(Math.round(out.bidVsAvg! * 100), -51);
+  assert.equal(salesForList(sales, 6, null).bidVsAvg, null);
+  assert.equal(salesForList([], 6, 200).avg, null);
+});
