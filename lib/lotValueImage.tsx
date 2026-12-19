@@ -1,7 +1,7 @@
 import type React from 'react';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { computeValueStats, fmtMonth, fmtUsd, type ValueSale, type ValueStats } from './lotValueReport.ts';
+import { computeValueStats, fmtMonth, fmtUsd, salesForList, type ValueSale, type ValueStats } from './lotValueReport.ts';
 
 // The "Recent values" picture for one auction lot, drawn with next/og (satori)
 // in the site's retro palette. Pure layout: the route hands it the lot, the
@@ -68,28 +68,13 @@ export function ValueImage(input: ValueImageInput) {
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: PAPER, fontFamily: 'DM Sans', color: PLUM }}>
       <Header input={input} />
-      <div style={{ display: 'flex', padding: '34px 48px 0 56px', gap: 34 }}>
+      <div style={{ display: 'flex', padding: '30px 48px 0 56px', gap: 40 }}>
         <CardPhoto photo={input.photo} />
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
           <BidHero st={st} input={input} sold={sold} />
-          <div style={{ display: 'flex', gap: 16 }}>
-            <Tile
-              label={`Recent avg · last ${st.recentCount}`}
-              value={st.recentAvg !== null ? fmtUsd(st.recentAvg) : '—'}
-              note={st.recentCount ? 'raw sales' : 'no raw sales yet'}
-              accent={ORANGE}
-            />
-            <Tile
-              label="12-month avg"
-              value={st.all ? fmtUsd(st.all.avg) : '—'}
-              note={st.all ? `${st.all.count} sales · ${fmtUsd(st.all.min)}–${fmtUsd(st.all.max)}` : '—'}
-              accent={MUSTARD}
-            />
-          </div>
-          <GradedStrip st={st} />
         </div>
       </div>
-      <Chart st={st} sold={sold} />
+      <SalesList sales={input.sales} />
       <Footer input={input} />
     </div>
   );
@@ -129,9 +114,9 @@ function Header({ input }: { input: ValueImageInput }) {
 
 function CardPhoto({ photo }: { photo: string | null }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 322 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 280 }}>
       <div style={{
-        display: 'flex', width: 322, height: 430, background: '#fffaf0', border: `4px solid ${PLUM}`, borderRadius: 18,
+        display: 'flex', width: 280, height: 372, background: '#fffaf0', border: `4px solid ${PLUM}`, borderRadius: 18,
         padding: 14, transform: 'rotate(-2.5deg)', boxShadow: `10px 12px 0 ${CREAM_WARM}`,
         alignItems: 'center', justifyContent: 'center',
       }}>
@@ -142,7 +127,7 @@ function CardPhoto({ photo }: { photo: string | null }) {
           <div style={{ display: 'flex', color: INK_MUTE, fontSize: 24 }}>No photo</div>
         )}
       </div>
-      <div style={{ display: 'flex', marginTop: 20, fontSize: 19, color: INK_MUTE, fontWeight: 700, letterSpacing: 2 }}>
+      <div style={{ display: 'flex', marginTop: 16, fontSize: 18, color: INK_MUTE, fontWeight: 700, letterSpacing: 2 }}>
         THE CARD IN THIS LOT
       </div>
     </div>
@@ -188,152 +173,78 @@ function Arrow({ up }: { up: boolean }) {
   );
 }
 
-function Tile({ label, value, note, accent }: { label: string; value: string; note: string; accent: string }) {
-  return (
-    <div style={{
-      flex: 1, display: 'flex', flexDirection: 'column', background: CREAM, borderRadius: 18,
-      border: `3px solid ${PLUM}`, borderTop: `12px solid ${accent}`, padding: '14px 20px 16px',
-    }}>
-      <div style={{ display: 'flex', fontSize: 17, fontWeight: 700, letterSpacing: 2, color: INK_MUTE }}>{label.toUpperCase()}</div>
-      <div style={{ display: 'flex', fontFamily: SLAB, fontSize: 46, color: PLUM, marginTop: 4 }}>{value}</div>
-      <div style={{ display: 'flex', fontSize: 18, color: INK_SOFT, marginTop: 2 }}>{note}</div>
-    </div>
-  );
+// ---------------------------------------------------------------- sales list
+
+const MAX_ROWS = 9;
+const COLS = { date: 190, grade: 170, price: 180 };
+
+function clip(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text;
 }
 
-function GradedStrip({ st }: { st: ValueStats }) {
-  const shown = st.graded.slice(0, 2);
-  if (shown.length === 0) return null;
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', background: CREAM, borderRadius: 18, border: `3px dashed ${INK_MUTE}`, padding: '12px 20px' }}>
-      <div style={{ display: 'flex', fontSize: 17, fontWeight: 700, letterSpacing: 2, color: INK_MUTE }}>GRADED CONTEXT</div>
-      <div style={{ display: 'flex', gap: 26, marginTop: 4 }}>
-        {shown.map(g => (
-          <div key={g.grade} style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-            <div style={{ display: 'flex', fontSize: 22, fontWeight: 700, color: TEAL_DEEP }}>{g.grade}</div>
-            <div style={{ display: 'flex', fontFamily: SLAB, fontSize: 30, color: PLUM }}>{fmtUsd(g.count > 1 ? g.avg : g.latest.price)}</div>
-            <div style={{ display: 'flex', fontSize: 17, color: INK_SOFT }}>
-              {g.count > 1 ? `avg of ${g.count}` : `sold ${fmtMonth(g.latest.date, true)}`}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+function saleDate(iso: string): string {
+  return `${fmtMonth(iso, true)}, ${iso.slice(0, 4)}`;
 }
 
-// ---------------------------------------------------------------- chart
+function SalesList({ sales }: { sales: ValueSale[] }) {
+  const { rows, more } = salesForList(sales, MAX_ROWS);
+  const box: React.CSSProperties = {
+    display: 'flex', flexDirection: 'column', flex: 1, margin: '26px 48px 22px', borderRadius: 22,
+    border: `3px solid ${PLUM}`, background: CREAM, overflow: 'hidden',
+  };
 
-const CH = { w: 984, h: 306, left: 20, right: 92, top: 26, bottom: 44 };
-
-function niceStep(span: number): number {
-  const raw = span / 4;
-  const mag = 10 ** Math.floor(Math.log10(raw));
-  return [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || raw;
-}
-
-function Chart({ st, sold }: { st: ValueStats; sold: boolean }) {
-  const pts = st.raw;
-  const values = [...pts.map(p => p.price), ...(st.bid !== null ? [st.bid] : []), ...(st.recentAvg !== null ? [st.recentAvg] : [])];
-  const plotW = CH.w - CH.left - CH.right;
-  const plotH = CH.h - CH.top - CH.bottom;
-
-  if (pts.length === 0) {
+  if (rows.length === 0) {
     return (
-      <div style={{ display: 'flex', margin: '30px 48px 0', height: CH.h + 60, borderRadius: 22, border: `3px solid ${PLUM}`, background: CREAM, alignItems: 'center', justifyContent: 'center', fontSize: 26, color: INK_MUTE }}>
-        No raw sales in the last 12 months
+      <div style={{ ...box, alignItems: 'center', justifyContent: 'center', fontSize: 26, color: INK_MUTE }}>
+        No recent sales yet
       </div>
     );
   }
 
-  const lo0 = Math.min(...values);
-  const hi0 = Math.max(...values);
-  const step = niceStep(Math.max(hi0 - lo0, hi0 * 0.2, 1));
-  const lo = Math.max(0, Math.floor((lo0 - step * 0.3) / step) * step);
-  const hi = Math.ceil((hi0 + step * 0.3) / step) * step;
-  const y = (v: number) => CH.top + plotH - ((v - lo) / (hi - lo)) * plotH;
-
-  const t0 = Date.parse(pts[0].date);
-  const t1 = Math.max(Date.parse(pts[pts.length - 1].date), t0 + 86400000 * 30);
-  const pad = (t1 - t0) * 0.04;
-  const x = (iso: string) => CH.left + ((Date.parse(iso) - (t0 - pad)) / (t1 - t0 + pad * 2)) * plotW;
-
-  const ticks: number[] = [];
-  for (let v = lo; v <= hi + 1e-9; v += step) ticks.push(v);
-
-  // One label per month, thinned to at most 6.
-  const months: string[] = [];
-  const start = new Date(t0 - pad);
-  const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
-  while (cursor.getTime() <= t1 + pad) {
-    months.push(cursor.toISOString().slice(0, 10));
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-  }
-  const every = Math.ceil(months.length / 6);
-  const monthTicks = months.filter((_, i) => i % every === 0);
-
-  const recentY = st.recentAvg !== null ? y(st.recentAvg) : null;
-  const bidY = st.bid !== null ? y(st.bid) : null;
-  // Labels sit on the outer side of each line so they never overlap: the
-  // higher line's label above it, the lower line's below it.
-  const bidOnTop = bidY !== null && recentY !== null && bidY < recentY;
-
+  const head: React.CSSProperties = { display: 'flex', fontSize: 17, fontWeight: 700, letterSpacing: 2, color: INK_MUTE };
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', margin: '30px 48px 0', borderRadius: 22, border: `3px solid ${PLUM}`, background: CREAM, padding: '18px 0 6px 0' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 24px' }}>
-        <div style={{ display: 'flex', fontFamily: SLAB, fontSize: 28, color: PLUM }}>Raw sales · last 12 months</div>
-        <div style={{ display: 'flex', gap: 18, fontSize: 18, color: INK_SOFT, alignItems: 'center' }}>
-          <Legend swatch={<div style={{ display: 'flex', width: 16, height: 16, borderRadius: 8, background: ORANGE, border: `3px solid ${PLUM}` }} />} text="Sale" />
-          <Legend swatch={<div style={{ display: 'flex', width: 26, height: 0, borderTop: `4px dashed ${PLUM}` }} />} text="Recent avg" />
-          <Legend swatch={<div style={{ display: 'flex', width: 26, height: 5, background: TEAL }} />} text={sold ? 'Winning bid' : 'Current bid'} />
+    <div style={box}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 26px 8px' }}>
+        <div style={{ display: 'flex', fontFamily: SLAB, fontSize: 30, color: PLUM }}>Recent sales</div>
+        <div style={{ display: 'flex', fontSize: 19, color: INK_SOFT }}>
+          {sales.length} sale{sales.length === 1 ? '' : 's'}
         </div>
       </div>
-      <div style={{ display: 'flex', position: 'relative', width: CH.w, height: CH.h }}>
-        <svg width={CH.w} height={CH.h} viewBox={`0 0 ${CH.w} ${CH.h}`}>
-          {ticks.map(v => (
-            <line key={v} x1={CH.left} x2={CH.w - CH.right} y1={y(v)} y2={y(v)} stroke={RULE} strokeWidth={2} />
-          ))}
-          {recentY !== null && (
-            <line x1={CH.left} x2={CH.w - CH.right} y1={recentY} y2={recentY} stroke={PLUM} strokeWidth={4} strokeDasharray="12 9" />
-          )}
-          {bidY !== null && (
-            <line x1={CH.left} x2={CH.w - CH.right} y1={bidY} y2={bidY} stroke={TEAL} strokeWidth={6} strokeLinecap="round" />
-          )}
-          {pts.map((p, i) => (
-            <circle key={i} cx={x(p.date)} cy={y(p.price)} r={11} fill={ORANGE} stroke={PLUM} strokeWidth={3.5} />
-          ))}
-        </svg>
-        {ticks.map(v => (
-          <div key={v} style={{ position: 'absolute', left: CH.w - CH.right + 12, top: y(v) - 12, display: 'flex', fontSize: 18, color: INK_MUTE }}>
-            {fmtUsd(v)}
-          </div>
-        ))}
-        {monthTicks.map(m => (
-          <div key={m} style={{ position: 'absolute', left: x(m) - 40, width: 80, top: CH.h - CH.bottom + 12, display: 'flex', justifyContent: 'center', fontSize: 18, color: INK_MUTE }}>
-            {fmtMonth(m)}
-          </div>
-        ))}
-        {recentY !== null && st.recentAvg !== null && (
-          <Pill top={bidOnTop ? recentY + 10 : recentY - 44} right={CH.right + 8} bg={PLUM} text={`Recent avg ${fmtUsd(st.recentAvg)}`} />
-        )}
-        {bidY !== null && st.bid !== null && (
-          <Pill top={bidOnTop ? bidY - 44 : bidY + 10} right={CH.right + 8} bg={TEAL} text={`${sold ? 'Winning' : 'Current'} bid ${fmtUsd(st.bid, true)}`} />
-        )}
+      <div style={{ display: 'flex', padding: '0 26px 8px', borderBottom: `3px solid ${PLUM}` }}>
+        <div style={{ ...head, width: COLS.date }}>DATE</div>
+        <div style={{ ...head, width: COLS.grade }}>GRADE</div>
+        <div style={{ ...head, flex: 1 }}>SOLD ON</div>
+        <div style={{ ...head, width: COLS.price, justifyContent: 'flex-end' }}>PRICE</div>
       </div>
+      {rows.map((r, i) => (
+        <div key={i} style={{
+          display: 'flex', alignItems: 'center', padding: '0 26px', height: 42,
+          background: i % 2 === 1 ? PAPER : CREAM, borderBottom: `1.5px solid ${RULE}`,
+        }}>
+          <div style={{ display: 'flex', width: COLS.date, fontSize: 21, color: INK_SOFT }}>{saleDate(r.date)}</div>
+          <div style={{ display: 'flex', width: COLS.grade }}>
+            {r.grade ? (
+              <div style={{
+                display: 'flex', fontSize: 18, fontWeight: 700, padding: '3px 12px', borderRadius: 100,
+                background: r.graded ? TEAL : 'transparent', color: r.graded ? CREAM : TEAL_DEEP,
+                border: `2px solid ${r.graded ? TEAL : TEAL_DEEP}`,
+              }}>{clip(r.grade, 12)}</div>
+            ) : (
+              <div style={{ display: 'flex', fontSize: 20, color: INK_MUTE }}>Raw</div>
+            )}
+          </div>
+          <div style={{ display: 'flex', flex: 1, fontSize: 19, color: INK_SOFT }}>{r.venue ? clip(r.venue, 30) : '—'}</div>
+          <div style={{ display: 'flex', width: COLS.price, justifyContent: 'flex-end', fontFamily: SLAB, fontSize: 28, color: PLUM }}>
+            {fmtUsd(r.price, true)}
+          </div>
+        </div>
+      ))}
+      {more > 0 && (
+        <div style={{ display: 'flex', padding: '10px 26px', fontSize: 18, color: INK_MUTE }}>
+          + {more} older sale{more === 1 ? '' : 's'}
+        </div>
+      )}
     </div>
-  );
-}
-
-function Legend({ swatch, text }: { swatch: React.ReactNode; text: string }) {
-  return <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{swatch}{text}</div>;
-}
-
-function Pill({ top, right, bg, text }: { top: number; right: number; bg: string; text: string }) {
-  return (
-    <div style={{
-      position: 'absolute', top, right, display: 'flex', background: bg, color: CREAM, fontWeight: 700, fontSize: 19,
-      padding: '5px 14px', borderRadius: 100,
-    }}>{text}</div>
   );
 }
 

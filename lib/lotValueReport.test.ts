@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeValueStats, gradeOf, parsePrice, parseSaleDate, parseSales, salesToCsv } from './lotValueReport.ts';
+import { computeValueStats, gradeOf, parsePrice, parseSaleDate, parseSales, salesForList, salesToCsv, type ValueSale } from './lotValueReport.ts';
 
 test('parseSaleDate reads the common formats', () => {
   assert.equal(parseSaleDate('2026-11-28'), '2026-11-28');
@@ -76,4 +76,14 @@ test('computeValueStats: recent average, range, graded context, bid gap', () => 
   assert.deepEqual(st.graded.map(g => [g.grade, g.count, g.avg, g.latest.price]), [['PSA 6', 2, 615, 630], ['PSA 7', 1, 835, 835]]);
   assert.equal(st.bidVsRecent, -0.5);
   assert.equal(computeValueStats(sales, null, '2026-12-15').bidVsRecent, null);
+});
+
+test('salesForList puts the newest first and caps the rows', () => {
+  const s = (date: string, price: number, graded = false): ValueSale => ({ date, price, grade: graded ? 'PSA 6' : 'EX', graded, title: null, venue: null, url: null });
+  const sales = [s('2026-11-08', 360.99, true), s('2026-12-13', 342, true), s('2026-01-02', 90), s('2026-12-06', 420, true)];
+  const out = salesForList(sales, 3);
+  assert.deepEqual(out.rows.map(r => r.date), ['2026-12-13', '2026-12-06', '2026-11-08']);
+  assert.equal(out.more, 1);
+  assert.equal(salesForList([], 10).rows.length, 0);
+  assert.equal(salesForList(sales, 10).more, 0);
 });

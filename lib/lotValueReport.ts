@@ -237,6 +237,12 @@ export function computeValueStats(
   return { raw, recentCount: recent.length, recentAvg, all, graded, bid, bidVsRecent };
 }
 
+/** Sales for the image's list: newest first, at most `max`, plus how many didn't fit. */
+export function salesForList(sales: ValueSale[], max: number): { rows: ValueSale[]; more: number } {
+  const sorted = sales.slice().sort((a, b) => b.date.localeCompare(a.date) || b.price - a.price);
+  return { rows: sorted.slice(0, max), more: Math.max(0, sorted.length - max) };
+}
+
 export function fmtUsd(n: number, cents = false): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency', currency: 'USD',

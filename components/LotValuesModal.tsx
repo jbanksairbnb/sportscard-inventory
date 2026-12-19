@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { imageToPayload } from '@/lib/compImport';
 import type { ExtractedComp } from '@/lib/ai/comp-extraction';
-import { computeValueStats, fmtUsd, parseSales, salesToCsv } from '@/lib/lotValueReport';
+import { parseSales, salesToCsv } from '@/lib/lotValueReport';
 
 // Seller editor for a lot's "Recent values" picture. Paste sold comps (CSV or
 // JSON — e.g. what a Card Ladder export or an assistant produced) or read a
@@ -18,7 +18,7 @@ const EXAMPLE = `Date,Price,Grade,Title,Venue,URL
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-export default function LotValuesModal({ lotId, userId, title, currentBid, onClose, onSaved }: {
+export default function LotValuesModal({ lotId, userId, title, onClose, onSaved }: {
   lotId: string;
   userId: string;
   title: string;
@@ -65,10 +65,6 @@ export default function LotValuesModal({ lotId, userId, title, currentBid, onClo
   }, [onClose]);
 
   const parsed = useMemo(() => (text.trim() ? parseSales(text) : null), [text]);
-  const stats = useMemo(
-    () => (parsed && parsed.sales.length ? computeValueStats(parsed.sales, currentBid, pulledAt > today() ? pulledAt : today()) : null),
-    [parsed, currentBid, pulledAt],
-  );
   const imageUrl = handle ? `/seller/${encodeURIComponent(handle)}/auctions/values/${lotId}` : null;
 
   async function readScreenshot(file: File) {
@@ -179,9 +175,7 @@ export default function LotValuesModal({ lotId, userId, title, currentBid, onClo
                 <div style={{ fontSize: 12.5, color: 'var(--ink-soft)', background: 'var(--cream)', border: '1.5px solid var(--rule)', borderRadius: 10, padding: '8px 12px' }}>
                   <strong>{parsed.sales.length}</strong> sales read
                   {' '}({parsed.sales.filter(s => !s.graded).length} raw, {parsed.sales.filter(s => s.graded).length} graded).
-                  {stats && stats.recentAvg !== null && <> Recent avg <strong>{fmtUsd(stats.recentAvg)}</strong>.</>}
-                  {stats?.all && <> 12-mo avg <strong>{fmtUsd(stats.all.avg)}</strong> over {stats.all.count}.</>}
-                  {stats && stats.raw.length === 0 && <> No raw sales in the last 12 months — the chart will be empty.</>}
+                  {parsed.sales.length > 9 && <> The picture lists the 9 newest.</>}
                   {parsed.errors.length > 0 && (
                     <ul style={{ margin: '6px 0 0', paddingLeft: 18, color: 'var(--rust)' }}>
                       {parsed.errors.slice(0, 6).map(e => <li key={e}>{e}</li>)}
@@ -200,7 +194,7 @@ export default function LotValuesModal({ lotId, userId, title, currentBid, onClo
                 {exists && <button type="button" className="btn btn-ghost btn-sm" onClick={remove} disabled={busy}>Remove</button>}
               </div>
               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--ink-mute)' }}>
-                Grades like PSA 6 or SGC 4.5 count as graded context; anything else (EX, VG-EX…) is a raw comp.
+                The picture lists each sale, newest first. The “% below/above recent comps” badge compares the bid with raw sales only (grades like PSA 6 or SGC 4.5 count as graded).
                 The current bid on the image updates by itself about once a minute.
               </p>
             </div>
