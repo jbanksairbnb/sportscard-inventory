@@ -194,7 +194,7 @@ export default function LotValuesModal({ lotId, userId, title, onClose, onSaved 
                 {exists && <button type="button" className="btn btn-ghost btn-sm" onClick={remove} disabled={busy}>Remove</button>}
               </div>
               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--ink-mute)' }}>
-                The picture lists each sale, newest first. The “% below/above recent comps” badge compares the bid with raw sales only (grades like PSA 6 or SGC 4.5 count as graded).
+                The picture lists each sale, newest first. The “% below/above” tag compares the current bid with the average of the sales listed.
                 The current bid on the image updates by itself about once a minute.
               </p>
             </div>

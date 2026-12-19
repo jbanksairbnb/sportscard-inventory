@@ -71,7 +71,7 @@ export function ValueImage(input: ValueImageInput) {
       <div style={{ display: 'flex', padding: '30px 48px 0 56px', gap: 40 }}>
         <CardPhoto photo={input.photo} />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-          <BidHero st={st} input={input} sold={sold} />
+          <BidHero st={st} list={salesForList(input.sales, MAX_ROWS, st.bid)} input={input} sold={sold} />
         </div>
       </div>
       <SalesList sales={input.sales} />
@@ -134,8 +134,12 @@ function CardPhoto({ photo }: { photo: string | null }) {
   );
 }
 
-function BidHero({ st, input, sold }: { st: ValueStats; input: ValueImageInput; sold: boolean }) {
-  const gap = st.bidVsRecent;
+function BidHero({ st, list, input, sold }: {
+  st: ValueStats; list: ReturnType<typeof salesForList>; input: ValueImageInput; sold: boolean;
+}) {
+  // Compared with the average of the sales listed below the bid.
+  const gap = list.bidVsAvg;
+  const avgText = list.avg !== null ? fmtUsd(list.avg) : '';
   const below = gap !== null && gap < -0.03;
   const above = gap !== null && gap > 0.03;
   const bg = st.bid === null ? INK_SOFT : below ? TEAL : PLUM;
@@ -143,9 +147,9 @@ function BidHero({ st, input, sold }: { st: ValueStats; input: ValueImageInput; 
   const value = st.bid !== null ? fmtUsd(st.bid, true) : input.startingBid !== null ? fmtUsd(input.startingBid, true) : 'No bids yet';
   const badge = gap === null
     ? (st.bid === null ? 'Be the first bidder' : null)
-    : below ? `${Math.round(-gap * 100)}% BELOW recent comps`
-      : above ? `${Math.round(gap * 100)}% above recent comps`
-        : 'Right at recent comps';
+    : below ? `${Math.round(-gap * 100)}% BELOW recent sales avg of ${avgText}`
+      : above ? `${Math.round(gap * 100)}% above recent sales avg of ${avgText}`
+        : `Right at recent sales avg of ${avgText}`;
   return (
     <div style={{
       display: 'flex', flexDirection: 'column', background: bg, borderRadius: 22, padding: '22px 28px 24px',
