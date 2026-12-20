@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import SCLogo from '@/components/SCLogo';
-import { loadAuctions } from './loadAuctions';
+import { loadAuctions, type PublicAuction } from './loadAuctions';
 import PublicAuctionLots from './PublicAuctionLots';
 import { loadRecentSales } from './loadRecentSales';
 import RecentSales from './RecentSales';
@@ -24,7 +24,7 @@ export async function generateMetadata(props: { params: Promise<Params> }): Prom
   const data = await loadAuctions(handle);
   if (!data) return { title: 'Seller not found · Sports Collective' };
 
-  const lotCount = data.auctions.reduce((n, a) => n + a.lots.length, 0);
+  const lotCount = countActiveLots(data.auctions);
   const title = `${data.seller.displayName} · Live Auctions`;
   const description = lotCount > 0
     ? `${lotCount} lot${lotCount === 1 ? '' : 's'} up for bid right now. See photos, descriptions and current high bids, then bid on Facebook.`
@@ -52,6 +52,9 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
 
   const { seller, auctions } = data;
   const lotCount = auctions.reduce((n, a) => n + a.lots.length, 0);
+  // Only cards still open for bidding: not sold/paid, and their auction's
+  // end time hasn't passed (the same rule the cards use for SOLD / ENDED).
+  const activeCount = countActiveLots(auctions);
 
   return (
     <div style={{ minHeight: '100vh' }}>
@@ -101,9 +104,9 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
           }}>
             <strong style={{ color: 'var(--mustard)' }}>Please note:</strong> Access to the auctions requires membership in the Facebook group, and bid amounts may have changed since this page was last updated.
           </div>
-          {lotCount > 0 && (
+          {activeCount > 0 && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 18 }}>
-              <span style={pillStyle}>{lotCount} card{lotCount === 1 ? '' : 's'} up for bid</span>
+              <span style={pillStyle}>{activeCount} card{activeCount === 1 ? '' : 's'} up for bid</span>
             </div>
           )}
         </div>
@@ -125,6 +128,14 @@ export default async function PublicAuctionsPage(props: { params: Promise<Params
       </main>
     </div>
   );
+}
+
+function countActiveLots(auctions: PublicAuction[], now = Date.now()): number {
+  return auctions.reduce((n, a) => {
+    const end = a.endsAt ? new Date(a.endsAt).getTime() : NaN;
+    if (!Number.isNaN(end) && end <= now) return n;
+    return n + a.lots.filter(l => l.status === 'open').length;
+  }, 0);
 }
 
 const pillStyle: React.CSSProperties = {
