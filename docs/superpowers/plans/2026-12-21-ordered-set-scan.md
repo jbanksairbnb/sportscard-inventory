@@ -40,7 +40,7 @@
 - `findRow(rows, { rowId, index, cardNumber }): number`; -1 when gone
 - `buildScanDraft(row, { userId, slug, year, brand }): Record<string, unknown>`
 
-- [ ] Write failing tests for each function and Review Focus 1-3; run `npm test`; implement; run `npm test`; commit.
+- [x] Write failing tests for each function and Review Focus 1-3; run `npm test`; implement; run `npm test`; commit.
 
 ### Task 2: Saving in groups, `lib/scanSave.ts`
 **Files:** Create `lib/scanSave.ts`, `lib/scanSave.test.ts`
@@ -50,14 +50,14 @@
 - Produces: `saveScans(jobs: ScanJob[], io: ScanIO, onUpdate: (key: string, p: Partial<ScanJob>) => void): Promise<void>`. Groups of 4. Jobs already `saved` are skipped; uploaded URLs are kept on the job so a retry does not upload again.
 - `ScanIO`: `upload(job, slot)`, `readRows()` returning rows and a version, `writeRows(rows, version)` returning false when the set changed since it was read, `listedRowIds(ids)`, `insertDrafts(rows)`.
 
-- [ ] Write failing tests: all saved; one upload fails and the others save; retry touches only the failed card; version conflict re-reads and keeps the other edit; draft failure then retry inserts once; card deleted mid-scan reports failure. Run, implement, run, commit.
+- [x] Write failing tests: all saved; one upload fails and the others save; retry touches only the failed card; version conflict re-reads and keeps the other edit; draft failure then retry inserts once; card deleted mid-scan reports failure. Run, implement, run, commit.
 
 ### Task 3: Inventory selector fix
 **Files:** Modify `app/fb-auctions/new/page.tsx`, `app/fb-auctions/[id]/page.tsx`, `app/fb-claim-sales/[id]/page.tsx`
 
 `applyOwnedTransition` is passed a bare `Set` where it needs `{ cardNumbers: Set }`, and throws. Linked drafts from Task 4 would hit this when a sale goes live.
 
-- [ ] Pass `{ cardNumbers: cards }` at all three calls; confirm those typecheck errors are gone; commit.
+- [x] Pass `{ cardNumbers: cards }` at all three calls; confirm those typecheck errors are gone; commit.
 
 ### Task 4: The page
 **Files:** Modify `app/listings/scan-from-set/page.tsx`
@@ -69,4 +69,4 @@
 - Preview URLs are created once per file and released.
 - Save: progress, per-card failure text, "Retry failed".
 
-- [ ] Build; run in a browser against a stand-in backend with 100 cards: happy path, skipped card, extra scan, missing back, failed upload and retry, claim sale going live. Then `npm test`, typecheck comparison, `npm run build`. Commit and push.
+- [x] Build; run in a browser against a stand-in backend with 100 cards: happy path, skipped card, extra scan, missing back, failed upload and retry, claim sale going live. Then `npm test`, typecheck comparison, `npm run build`. Commit and push.

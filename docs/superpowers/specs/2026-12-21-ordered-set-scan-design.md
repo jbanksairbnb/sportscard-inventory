@@ -1,6 +1,6 @@
 # Ordered set scan: design
 
-Status: awaiting approval. Step 1 of the Facebook sales automation work.
+Status: approved 2026-12-21, built. Step 1 of the Facebook sales automation work.
 
 ## Why
 The seller wants to list set breaks of up to 100 cards per Facebook post. Cards

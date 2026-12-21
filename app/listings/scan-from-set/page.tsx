@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
@@ -12,6 +12,13 @@ import {
 import { isSeller } from '@/lib/sellerGuard';
 import { getScanQuota, BUYER_PHOTO_CAP, type ScanQuota } from '@/lib/scanQuota';
 import { cropScanPadding } from '@/lib/scanAutoCrop';
+import { RAW_GRADES } from '@/lib/listingTitle';
+import { computeSetCompletion } from '@/lib/setSlots';
+import {
+  selectByNumbers, pairScans, removePair, swapPair, markBackMissing, matchProblem, gradeToApply, buildScanDraft,
+  type ScanMode, type ScanPair,
+} from '@/lib/scanOrder';
+import { saveScans, type ScanIO, type ScanJob } from '@/lib/scanSave';
 import SCLogo from '@/components/SCLogo';
 
 type CardRow = Record<string, unknown>;
@@ -29,11 +36,7 @@ type FullSet = SetSummary & {
   rows: CardRow[];
 };
 
-type PairMode = 'fronts-then-backs' | 'interleaved';
-
 type Phase = 'pick-set' | 'pick-cards' | 'scanning' | 'review';
-
-type ScanPair = { front: File | null; back: File | null };
 
 function rowLabel(r: CardRow): string {
   const num = r['Card #'];
@@ -64,13 +67,43 @@ export default function ScanFromSetPage() {
   const [hideOwnedWithImages, setHideOwnedWithImages] = useState(true);
   const [ownedOnly, setOwnedOnly] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<number[]>([]); // origIndex order
-  const [pairMode, setPairMode] = useState<PairMode>('fronts-then-backs');
-  const [files, setFiles] = useState<File[]>([]);
+  const [numbersText, setNumbersText] = useState('');
+  const [exceptText, setExceptText] = useState('');
+  const [notFound, setNotFound] = useState<string[]>([]);
+  const [scanMode, setScanMode] = useState<ScanMode>('interleaved');
+  const [files, setFiles] = useState<File[]>([]);           // as dropped, sorted by name
+  const [seq, setSeq] = useState<(File | null)[]>([]);      // files after the user's alignment fixes
+  const [skipped, setSkipped] = useState<Set<number>>(new Set()); // picked cards with no scan
+  const [ignoredFiles, setIgnoredFiles] = useState(0);
   const [dragOver, setDragOver] = useState(false);
-  const [destinations, setDestinations] = useState<Record<number, { setRow: boolean; listing: boolean }>>({});
+  const [batchGrade, setBatchGrade] = useState('');
+  const [replaceGrades, setReplaceGrades] = useState(false);
+  const [gradeOverrides, setGradeOverrides] = useState<Record<number, string>>({});
+  const [drafts, setDrafts] = useState<Set<number>>(new Set()); // cards that also get a draft listing
+  const [jobs, setJobs] = useState<ScanJob[] | null>(null); // null until the first save
   const [saving, setSaving] = useState(false);
   const [savedSummary, setSavedSummary] = useState<string>('');
   const [error, setError] = useState<string>('');
+
+  // One preview URL per file, released when the scans are cleared.
+  const previews = useRef(new Map<File, string>());
+  function previewUrl(f: File): string {
+    let url = previews.current.get(f);
+    if (!url) { url = URL.createObjectURL(f); previews.current.set(f, url); }
+    return url;
+  }
+  function releasePreviews() {
+    for (const url of previews.current.values()) URL.revokeObjectURL(url);
+    previews.current.clear();
+  }
+  useEffect(() => releasePreviews, []);
+
+  useEffect(() => {
+    if (!saving) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [saving]);
 
   useEffect(() => {
     const supabase = createClient();
@@ -106,6 +139,7 @@ export default function ScanFromSetPage() {
     if (err || !data) { setError('Failed to load set: ' + (err?.message || 'not found')); return; }
     setCurrentSet(data as FullSet);
     setSelectedOrder([]);
+    setNumbersText(''); setExceptText(''); setNotFound([]);
     setPhase('pick-cards');
   }
 
@@ -128,188 +162,142 @@ export default function ScanFromSetPage() {
     setSelectedOrder(prev => prev.filter((_, i) => i !== idx));
   }
 
+  function pickByNumbers() {
+    if (!currentSet) return;
+    const r = selectByNumbers(currentSet.rows, numbersText, exceptText);
+    setSelectedOrder(r.indexes);
+    setNotFound(r.notFound);
+  }
+
+  function clearScans() {
+    releasePreviews();
+    setFiles([]); setSeq([]); setSkipped(new Set()); setIgnoredFiles(0); setJobs(null); setError('');
+  }
+
   function startScanning() {
     if (selectedOrder.length === 0) return;
-    setFiles([]);
-    setDestinations(Object.fromEntries(selectedOrder.map(i => [i, { setRow: true, listing: false }])));
+    clearScans();
+    setGradeOverrides({});
+    setDrafts(new Set());
     setPhase('scanning');
   }
 
-  const expectedFileCount = selectedOrder.length * 2; // front+back per card
+  const cards = useMemo(() => selectedOrder.filter(i => !skipped.has(i)), [selectedOrder, skipped]);
+  const pairs = useMemo(() => pairScans(seq, scanMode), [seq, scanMode]);
+  const problem = matchProblem(cards.length, pairs);
+  const locked = jobs !== null; // part of the batch may already be saved, so matches can't move
 
-  const sortedFiles = useMemo(() =>
-    [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })),
-    [files]);
-
-  const pairs: ScanPair[] = useMemo(() => {
-    if (sortedFiles.length === 0) return selectedOrder.map(() => ({ front: null, back: null }));
-    if (pairMode === 'interleaved') {
-      const out: ScanPair[] = [];
-      for (let i = 0; i < selectedOrder.length; i++) {
-        out.push({ front: sortedFiles[i * 2] || null, back: sortedFiles[i * 2 + 1] || null });
-      }
-      return out;
-    }
-    // fronts-then-backs: first half = fronts, second half = backs (reversed because of flip)
-    const half = Math.ceil(sortedFiles.length / 2);
-    const fronts = sortedFiles.slice(0, half);
-    const backs = sortedFiles.slice(half).reverse();
-    return selectedOrder.map((_, i) => ({ front: fronts[i] || null, back: backs[i] || null }));
-  }, [sortedFiles, pairMode, selectedOrder]);
-
+  function loadFiles(picked: File[]) {
+    const images = picked.filter(f => /^image\/(jpeg|png)$/.test(f.type) || /\.(jpe?g|png)$/i.test(f.name));
+    setIgnoredFiles(picked.length - images.length);
+    images.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    setFiles(images);
+    setSeq(images);
+  }
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragOver(false);
-    const dropped = Array.from(e.dataTransfer.files).filter(f => /^image\//.test(f.type) || /\.(jpe?g|png)$/i.test(f.name));
-    if (dropped.length > 0) setFiles(prev => [...prev, ...dropped]);
+    loadFiles(Array.from(e.dataTransfer.files));
   }
   function handleFiles(e: React.ChangeEvent<HTMLInputElement>) {
-    const picked = Array.from(e.target.files || []).filter(f => /^image\//.test(f.type) || /\.(jpe?g|png)$/i.test(f.name));
-    if (picked.length > 0) setFiles(prev => [...prev, ...picked]);
+    loadFiles(Array.from(e.target.files || []));
     e.target.value = '';
   }
-  function swapPair(idx: number) {
-    setFiles(prev => {
-      const sorted = [...prev].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-      const p = pairs[idx];
-      if (!p?.front || !p?.back) return prev;
-      const fIdx = sorted.indexOf(p.front);
-      const bIdx = sorted.indexOf(p.back);
-      if (fIdx >= 0 && bIdx >= 0) [sorted[fIdx], sorted[bIdx]] = [sorted[bIdx], sorted[fIdx]];
-      return sorted;
-    });
+  function changeMode(m: ScanMode) {
+    setScanMode(m);
+    setSeq(files); // fixes made in one mode mean nothing in the other
+    setSkipped(new Set());
+  }
+  function setSkip(origIndex: number, on: boolean) {
+    setSkipped(prev => { const n = new Set(prev); if (on) n.add(origIndex); else n.delete(origIndex); return n; });
+  }
+  function setDraft(indexes: number[], on: boolean) {
+    setDrafts(prev => { const n = new Set(prev); for (const i of indexes) { if (on) n.add(i); else n.delete(i); } return n; });
   }
 
-  function setDest(origIndex: number, key: 'setRow' | 'listing', val: boolean) {
-    setDestinations(prev => ({ ...prev, [origIndex]: { ...(prev[origIndex] || { setRow: true, listing: false }), [key]: val } }));
+  function saveIO(slug: string, images: Map<string, ScanPair<File>>): ScanIO {
+    const supabase = createClient();
+    return {
+      async upload(job, slot) {
+        const pair = images.get(job.key);
+        const file = slot === 1 ? pair?.front : pair?.back;
+        if (!file) throw new Error('The scan is missing.');
+        const trimmed = await cropScanPadding(file);
+        const path = setImageStoragePath({
+          userId, slug, slot,
+          rowKey: rowStorageKey({ _id: job.rowId }, job.index),
+          ext: trimmed.name.split('.').pop() || 'jpg',
+        });
+        const { error: upErr } = await uploadCardImageWithThumb(supabase, path, trimmed, { upsert: true });
+        if (upErr) throw new Error(`${slot === 1 ? 'Front' : 'Back'} upload failed: ${upErr.message}`);
+        return `${supabase.storage.from('card-images').getPublicUrl(path).data.publicUrl}?t=${Date.now()}`;
+      },
+      async readRows() {
+        const { data, error: err } = await supabase.from('sets').select('rows, updated_at')
+          .eq('user_id', userId).eq('slug', slug).single();
+        if (err) throw new Error(err.message);
+        return { rows: (data.rows || []) as CardRow[], version: data.updated_at };
+      },
+      async writeRows(rows, version) {
+        const { rowCount, ownedCount, ownedPct } = computeSetCompletion(rows);
+        const q = supabase.from('sets').update({
+          rows, row_count: rowCount, owned_count: ownedCount, owned_pct: ownedPct,
+          updated_at: Math.max(Date.now(), Number(version || 0) + 1),
+        }).eq('user_id', userId).eq('slug', slug);
+        // Only write over the version we read, so an edit in another tab is kept.
+        const { data, error: err } = await (version === null
+          ? q.is('updated_at', null) : q.eq('updated_at', version as number)).select('slug');
+        if (err) throw new Error(err.message);
+        return (data || []).length > 0;
+      },
+      async listedRowIds(ids) {
+        const { data, error: err } = await supabase.from('listings').select('source_row_id')
+          .eq('user_id', userId).in('source_row_id', ids).in('status', ['draft', 'active']);
+        if (err) throw new Error(err.message);
+        return new Set((data || []).map(r => String(r.source_row_id)));
+      },
+      async insertDrafts(rows) {
+        const ctx = { userId, slug, year: currentSet?.year ?? null, brand: currentSet?.brand ?? null };
+        const { error: err } = await supabase.from('listings').insert(rows.map(r => buildScanDraft(r, ctx)));
+        if (err) throw new Error(err.message);
+      },
+    };
   }
 
-  async function saveAll() {
-    if (!currentSet || !userId) return;
+  async function save() {
+    if (!currentSet || !userId || saving || problem) return;
     setError('');
-    // Buyer-only quota: refuse the save if the upload would push them past
-    // BUYER_PHOTO_CAP. Sellers have an Infinity max so this is a no-op.
-    if (quota && !quota.hasRoom(files.length)) {
+    // Buyer-only quota; sellers have an Infinity max so this is a no-op.
+    if (!jobs && quota && !quota.hasRoom(files.length)) {
       setError(
         `You'd be over the ${BUYER_PHOTO_CAP}-photo limit (currently ${quota.used} stored, this would add ${files.length}). ` +
         `Apply to sell from your home page to unlock unlimited scans.`
       );
       return;
     }
-    if (files.length < expectedFileCount) {
-      setError(`Expected ${expectedFileCount} scan files (front+back × ${selectedOrder.length}), got ${files.length}.`);
-      return;
-    }
+    const images = new Map(cards.map((origIndex, i) => [String(origIndex), pairs[i]]));
+    let current: ScanJob[] = jobs ?? cards.map((origIndex, i) => {
+      const row = currentSet.rows[origIndex];
+      return {
+        key: String(origIndex),
+        rowId: String(row['_id'] ?? ''),
+        index: origIndex,
+        cardNumber: String(row['Card #'] ?? ''),
+        hasFront: !!pairs[i].front,
+        hasBack: !!pairs[i].back,
+        override: gradeOverrides[origIndex] || '',
+        wantDraft: canSell && drafts.has(origIndex),
+        status: 'pending',
+      };
+    });
+    setJobs(current);
     setSaving(true);
-    const supabase = createClient();
-    const ts = Date.now();
-
     try {
-      // Re-read the set instead of writing back the snapshot taken when it was
-      // picked. This page stays open while files are dropped, paired and
-      // reviewed; saving the stale array put images at positions from the old
-      // ordering and reverted anything edited elsewhere in the meantime.
-      const { data: fresh, error: freshErr } = await supabase
-        .from('sets')
-        .select('rows')
-        .eq('user_id', userId)
-        .eq('slug', currentSet.slug)
-        .maybeSingle();
-      if (freshErr) throw new Error(`Could not re-read the set: ${freshErr.message}`);
-      const updatedRows = [...((fresh?.rows as Array<Record<string, any>> | null) || currentSet.rows)];
-
-      // Selections were made against the snapshot, so resolve each one back to
-      // its card by the row's stable `_id` before writing.
-      function resolveIndex(snapshotIndex: number): number {
-        const id = String(currentSet!.rows[snapshotIndex]?.['_id'] ?? '');
-        if (!id) return snapshotIndex; // legacy row with no _id — position is all we have
-        return updatedRows.findIndex(r => String(r['_id'] ?? '') === id);
-      }
-
-      let setRowsTouched = 0;
-      let listingsCreated = 0;
-
-      for (let i = 0; i < selectedOrder.length; i++) {
-        const snapshotIndex = selectedOrder[i];
-        const origIndex = resolveIndex(snapshotIndex);
-        if (origIndex < 0) continue; // the card was deleted while we were scanning
-        const pair = pairs[i];
-        const dest = destinations[snapshotIndex] || { setRow: true, listing: false };
-        if (!pair.front && !pair.back) continue;
-
-        // Fresh path per scan, keyed by the row's stable _id rather than its
-        // position — a position-derived path overwrote whichever card sat at
-        // that index before, and re-served its cached bytes. See
-        // lib/upload-card-image.ts.
-        const rowKey = rowStorageKey(updatedRows[origIndex], origIndex);
-        const uploads: { url: string; slot: 1 | 2 }[] = [];
-        if (pair.front) {
-          const trimmed = await cropScanPadding(pair.front);
-          const ext = (trimmed.name.split('.').pop() || 'jpg').toLowerCase();
-          const path = setImageStoragePath({ userId, slug: currentSet.slug, rowKey, slot: 1, ext });
-          const { error: upErr } = await uploadCardImageWithThumb(supabase, path, trimmed, { upsert: true });
-          if (upErr) throw new Error(`Front upload failed (#${origIndex}): ${upErr.message}`);
-          const { data } = supabase.storage.from('card-images').getPublicUrl(path);
-          uploads.push({ url: `${data.publicUrl}?t=${ts}`, slot: 1 });
-        }
-        if (pair.back) {
-          const trimmed = await cropScanPadding(pair.back);
-          const ext = (trimmed.name.split('.').pop() || 'jpg').toLowerCase();
-          const path = setImageStoragePath({ userId, slug: currentSet.slug, rowKey, slot: 2, ext });
-          const { error: upErr } = await uploadCardImageWithThumb(supabase, path, trimmed, { upsert: true });
-          if (upErr) throw new Error(`Back upload failed (#${origIndex}): ${upErr.message}`);
-          const { data } = supabase.storage.from('card-images').getPublicUrl(path);
-          uploads.push({ url: `${data.publicUrl}?t=${ts}`, slot: 2 });
-        }
-
-        if (dest.setRow) {
-          const row = { ...updatedRows[origIndex] };
-          for (const u of uploads) {
-            row[u.slot === 1 ? 'Image 1' : 'Image 2'] = u.url;
-          }
-          // Mark Owned if not set
-          if (!row['Owned']) row['Owned'] = 'Yes';
-          updatedRows[origIndex] = row;
-          setRowsTouched++;
-        }
-
-        if (dest.listing) {
-          const row = updatedRows[origIndex];
-          const titleParts = [
-            currentSet.year ? String(currentSet.year) : '',
-            currentSet.brand || '',
-            row['Card #'] ? `#${row['Card #']}` : '',
-            row['Player'] || '',
-          ].filter(Boolean);
-          const photos = uploads.map(u => u.url);
-          const { error: insErr } = await supabase.from('listings').insert({
-            user_id: userId,
-            title: titleParts.join(' ').trim() || 'Untitled card',
-            year: currentSet.year,
-            brand: currentSet.brand,
-            card_number: row['Card #'] ? String(row['Card #']) : null,
-            player: row['Player'] ? String(row['Player']) : null,
-            photos,
-            status: 'draft',
-          });
-          if (insErr) throw new Error(`Listing insert failed (#${origIndex}): ${insErr.message}`);
-          listingsCreated++;
-        }
-      }
-
-      if (setRowsTouched > 0) {
-        const { error: updErr } = await supabase.from('sets').update({
-          rows: updatedRows,
-          updated_at: Date.now(),
-        }).eq('user_id', userId).eq('slug', currentSet.slug);
-        if (updErr) throw new Error(`Set update failed: ${updErr.message}`);
-      }
-
-      const parts: string[] = [];
-      if (setRowsTouched) parts.push(`${setRowsTouched} card${setRowsTouched === 1 ? '' : 's'} updated in set`);
-      if (listingsCreated) parts.push(`${listingsCreated} listing${listingsCreated === 1 ? '' : 's'} created`);
-      setSavedSummary(parts.join(' · ') || 'No changes');
-      setPhase('review');
+      await saveScans(current, { batch: batchGrade, replace: replaceGrades }, saveIO(currentSet.slug, images), (key, patch) => {
+        current = current.map(j => (j.key === key ? { ...j, ...patch } : j));
+        setJobs(current);
+      });
+      if (current.every(j => j.status === 'saved')) finish(current);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Save failed');
     } finally {
@@ -317,12 +305,21 @@ export default function ScanFromSetPage() {
     }
   }
 
+  function finish(list: ScanJob[]) {
+    const saved = list.filter(j => j.status === 'saved');
+    const withDraft = saved.filter(j => j.wantDraft).length;
+    const parts = [`${saved.length} card${saved.length === 1 ? '' : 's'} saved to the set`];
+    if (withDraft) parts.push(`${withDraft} with a draft listing`);
+    if (saved.length < list.length) parts.push(`${list.length - saved.length} not finished`);
+    setSavedSummary(parts.join(' · '));
+    setPhase('review');
+  }
+
   function startOver() {
     setCurrentSet(null);
     setSelectedSlug('');
     setSelectedOrder([]);
-    setFiles([]);
-    setDestinations({});
+    clearScans();
     setSavedSummary('');
     setError('');
     setPhase('pick-set');
@@ -373,10 +370,10 @@ export default function ScanFromSetPage() {
           <div className="eyebrow" style={{ fontSize: 12, color: 'var(--orange)', fontWeight: 700, marginBottom: 8 }}>★ How it works ★</div>
           <ol style={{ margin: 0, paddingLeft: 22, fontSize: 13.5, lineHeight: 1.65, color: 'var(--ink-soft)' }}>
             <li>Pick a set (e.g. 1971 Topps Baseball).</li>
-            <li>Click each card row in the order you&apos;ll scan them — your selection list locks the order.</li>
-            <li>Scan that exact stack on your scanner in numerical order or the order you put in your upload.</li>
-            <li>Drop the JPGs. The app pairs them positionally to your selected cards.</li>
-            <li>Per row, choose: 📚 Replace in set · 🏷️ Also create a draft listing. Save All.</li>
+            <li>Enter the card numbers in your stack, like <strong>1-100</strong>, and any you&apos;re missing.</li>
+            <li>Scan the stack in number order. Turn off blank page removal in your scanner software.</li>
+            <li>Drop in the JPGs and choose one condition for the batch.</li>
+            <li>Check that each scan sits beside the right card, then save.</li>
           </ol>
         </section>
 
@@ -433,10 +430,33 @@ export default function ScanFromSetPage() {
               <button onClick={startOver} className="btn btn-ghost btn-sm">← Pick a different set</button>
             </section>
 
+            <section className="panel-bordered" style={{ padding: '16px 20px', marginBottom: 14 }}>
+              <div className="display" style={{ fontSize: 16, color: 'var(--plum)', marginBottom: 10 }}>2. Which cards are in the stack?</div>
+              <form onSubmit={e => { e.preventDefault(); pickByNumbers(); }}
+                style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <label style={{ flex: '1 1 220px', fontSize: 12, fontWeight: 700, color: 'var(--ink-soft)' }}>
+                  Card numbers
+                  <input value={numbersText} onChange={e => setNumbersText(e.target.value)} placeholder="1-100"
+                    className="input-sc" style={{ width: '100%', marginTop: 4, fontSize: 14 }} />
+                </label>
+                <label style={{ flex: '1 1 220px', fontSize: 12, fontWeight: 700, color: 'var(--ink-soft)' }}>
+                  Except
+                  <input value={exceptText} onChange={e => setExceptText(e.target.value)} placeholder="14, 37"
+                    className="input-sc" style={{ width: '100%', marginTop: 4, fontSize: 14 }} />
+                </label>
+                <button type="submit" disabled={!numbersText.trim()} className="btn btn-primary btn-sm">Use these cards</button>
+              </form>
+              {notFound.length > 0 && (
+                <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--rust)', fontWeight: 600 }}>
+                  Not on this checklist: {notFound.slice(0, 30).join(', ')}{notFound.length > 30 ? ` and ${notFound.length - 30} more` : ''}
+                </div>
+              )}
+            </section>
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: 14, alignItems: 'start' }}>
               <section className="panel-bordered" style={{ padding: '16px 20px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
-                  <div className="display" style={{ fontSize: 16, color: 'var(--plum)' }}>2. Click cards in scan order</div>
+                  <div className="display" style={{ fontSize: 16, color: 'var(--plum)' }}>Or click cards in scan order</div>
                   <button type="button"
                     onClick={() => setSelectedOrder(prev => {
                       const visibleIdxs = visibleRows.map(v => v.origIndex);
@@ -448,22 +468,6 @@ export default function ScanFromSetPage() {
                     className="btn btn-ghost btn-sm" style={{ fontSize: 11 }}>
                     ✓ Select all visible
                   </button>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}>
-                    <button type="button"
-                      onClick={() => setSelectedOrder(prev => {
-                        const visibleIdxs = visibleRows.map(v => v.origIndex);
-                        const toAdd = visibleIdxs.filter(i => !prev.includes(i));
-                        const room = Math.max(0, 25 - prev.length);
-                        return [...prev, ...toAdd.slice(0, room)];
-                      })}
-                      disabled={visibleRows.length === 0 || selectedOrder.length >= 25}
-                      className="btn btn-ghost btn-sm" style={{ fontSize: 11 }}>
-                      ✓ Select first 25
-                    </button>
-                    <span className="mono" style={{ fontSize: 9, color: 'var(--ink-mute)', fontStyle: 'italic', marginLeft: 8 }}>
-                      try this amount for optimal performance
-                    </span>
-                  </div>
                   {selectedOrder.length > 0 && (
                     <button type="button" onClick={() => setSelectedOrder([])}
                       className="btn btn-ghost btn-sm" style={{ fontSize: 11, color: 'var(--rust)', border: '1.5px solid var(--rust)' }}>
@@ -516,7 +520,7 @@ export default function ScanFromSetPage() {
                 </div>
                 {selectedOrder.length === 0 ? (
                   <div style={{ padding: 16, textAlign: 'center', color: 'var(--ink-mute)', fontSize: 12, fontStyle: 'italic' }}>
-                    Click cards on the left to add them.
+                    Enter card numbers above, or click cards on the left.
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 360, overflowY: 'auto' }}>
@@ -552,30 +556,32 @@ export default function ScanFromSetPage() {
         {phase === 'scanning' && currentSet && (
           <>
             <section className="panel-bordered" style={{ padding: '14px 18px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-              <div className="display" style={{ fontSize: 16, color: 'var(--plum)' }}>3. Drop scans</div>
+              <div className="display" style={{ fontSize: 16, color: 'var(--plum)' }}>3. Drop scans and check the match</div>
               <div className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)' }}>
-                Need {expectedFileCount} files for {selectedOrder.length} cards · {files.length} loaded
+                {cards.length} cards · {files.length} images loaded
               </div>
               <div style={{ flex: 1 }} />
-              <button onClick={() => setPhase('pick-cards')} className="btn btn-ghost btn-sm">← Back to selection</button>
+              {!locked && <button onClick={() => setPhase('pick-cards')} className="btn btn-ghost btn-sm">← Back to selection</button>}
             </section>
 
-            <section className="panel-bordered" style={{ padding: '16px 20px', marginBottom: 14 }}>
-              <div className="eyebrow" style={{ fontSize: 11, color: 'var(--orange)', marginBottom: 8 }}>Scan mode</div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-                {(['fronts-then-backs', 'interleaved'] as const).map(m => (
-                  <button key={m} onClick={() => setPairMode(m)}
-                    className={pairMode === m ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
-                    {m === 'fronts-then-backs' ? 'Fronts then Backs' : 'Interleaved (F/B/F/B)'}
-                  </button>
-                ))}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--ink-soft)', fontStyle: 'italic' }}>
-                {pairMode === 'fronts-then-backs'
-                  ? 'Scan all fronts (in selection order), flip the stack, scan all backs. Backs are auto-reversed.'
-                  : 'Duplex: scanner outputs front, back, front, back…'}
-              </div>
-            </section>
+            {!locked && (
+              <section className="panel-bordered" style={{ padding: '16px 20px', marginBottom: 14 }}>
+                <div className="eyebrow" style={{ fontSize: 11, color: 'var(--orange)', marginBottom: 8 }}>How you scanned</div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                  {(['interleaved', 'fronts-then-backs'] as const).map(m => (
+                    <button key={m} onClick={() => changeMode(m)}
+                      className={scanMode === m ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
+                      {m === 'interleaved' ? 'Both sides at once' : 'Fronts, then backs'}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--ink-soft)', fontStyle: 'italic' }}>
+                  {scanMode === 'interleaved'
+                    ? 'Images come out front, back, front, back.'
+                    : 'You scanned all the fronts, flipped the stack, then scanned all the backs.'}
+                </div>
+              </section>
+            )}
 
             {files.length === 0 ? (
               <section className="panel-bordered" style={{ padding: '20px 24px' }}>
@@ -592,17 +598,48 @@ export default function ScanFromSetPage() {
                   <div style={{ fontSize: 32, marginBottom: 8 }}>📥</div>
                   <div className="display" style={{ fontSize: 16, color: 'var(--plum)', marginBottom: 6 }}>Drag & drop scan files here</div>
                   <div style={{ fontSize: 12, color: 'var(--ink-mute)', marginBottom: 12 }}>
-                    JPG/PNG, sorted by filename. Need {expectedFileCount} files.
+                    JPG or PNG, in file name order. {cards.length * 2} images expected.
                   </div>
-                  <input type="file" multiple accept="image/jpeg,image/png" onChange={handleFiles}
+                  {ignoredFiles > 0 && (
+                    <div style={{ fontSize: 12.5, color: 'var(--rust)', fontWeight: 600, marginBottom: 12 }}>
+                      Those files aren&apos;t JPG or PNG. Set your scanner to save as JPG.
+                    </div>
+                  )}
+                  <input type="file" multiple accept="image/jpeg,image/png" onChange={handleFiles} aria-label="Choose scan files"
                     style={{ display: 'inline-block', padding: '8px 12px', border: '2px solid var(--plum)', borderRadius: 10, background: 'var(--cream)', fontFamily: 'var(--font-body)', fontSize: 13, color: 'var(--plum)', cursor: 'pointer' }} />
                 </div>
               </section>
             ) : (
               <>
-                <section className="panel-bordered" style={{ padding: '14px 18px', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <div className="mono" style={{ fontSize: 12, color: files.length === expectedFileCount ? 'var(--teal)' : 'var(--rust)', fontWeight: 700 }}>
-                    {files.length === expectedFileCount ? '✓ File count matches' : `⚠ Expected ${expectedFileCount}, got ${files.length}`}
+                {!locked && (
+                  <section className="panel-bordered" style={{ padding: '14px 18px', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--ink-soft)', fontWeight: 600 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      Condition for the batch
+                      <select value={batchGrade} onChange={e => setBatchGrade(e.target.value)} className="input-sc" style={{ fontSize: 13 }}>
+                        <option value="">Don&apos;t set</option>
+                        {RAW_GRADES.map(g => <option key={g} value={g}>{g}</option>)}
+                      </select>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={replaceGrades} onChange={e => setReplaceGrades(e.target.checked)} />
+                      Replace grades already entered
+                    </label>
+                    {canSell && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={cards.length > 0 && cards.every(i => drafts.has(i))}
+                          onChange={e => setDraft(selectedOrder, e.target.checked)} />
+                        Create draft listings for all
+                      </label>
+                    )}
+                  </section>
+                )}
+
+                <section className="panel-bordered" style={{ padding: '14px 18px', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', position: 'sticky', top: 66, zIndex: 20, background: 'var(--cream)' }}>
+                  <div role="status" className="mono" style={{ fontSize: 12, color: !jobs && problem ? 'var(--rust)' : 'var(--teal)', fontWeight: 700 }}>
+                    {jobs
+                      ? `${jobs.filter(j => j.status === 'saved').length} of ${jobs.length} saved${jobs.some(j => j.status === 'failed') ? ` · ${jobs.filter(j => j.status === 'failed').length} failed` : ''}`
+                      : problem ? `⚠ ${problem}` : `✓ ${cards.length} cards and scans match`}
+                    {!jobs && ignoredFiles > 0 && ` · ${ignoredFiles} file${ignoredFiles === 1 ? '' : 's'} ignored (not JPG or PNG)`}
                   </div>
                   <div style={{ flex: 1 }} />
                   {quota && quota.isCapped && (
@@ -615,73 +652,95 @@ export default function ScanFromSetPage() {
                       {quota.used} / {BUYER_PHOTO_CAP} photos
                     </span>
                   )}
-                  {canSell && (() => {
-                    const allListing = selectedOrder.length > 0 && selectedOrder.every(i => destinations[i]?.listing);
-                    return (
-                      <button type="button"
-                        onClick={() => {
-                          setDestinations(prev => {
-                            const next = { ...prev };
-                            for (const i of selectedOrder) {
-                              const cur = next[i] || { setRow: true, listing: false };
-                              next[i] = { ...cur, listing: !allListing };
-                            }
-                            return next;
-                          });
-                        }}
-                        disabled={selectedOrder.length === 0}
-                        className="btn btn-ghost btn-sm"
-                        title="Toggle 'Also create draft listing' on every selected card">
-                        {allListing ? '✕ Clear listings on all' : '🏷️ Create listings on all'}
-                      </button>
-                    );
-                  })()}
-                  <button onClick={() => setFiles([])} className="btn btn-ghost btn-sm">Clear files</button>
-                  <button onClick={saveAll} disabled={saving || files.length < expectedFileCount}
-                    className="btn btn-primary">
-                    {saving ? 'Saving…' : `✓ Save All (${selectedOrder.length})`}
+                  {!locked && <button onClick={clearScans} className="btn btn-ghost btn-sm">Clear files</button>}
+                  {jobs && !saving && <button onClick={() => finish(jobs)} className="btn btn-ghost btn-sm">Finish without the rest</button>}
+                  <button onClick={save} disabled={saving || !!problem} className="btn btn-primary">
+                    {saving ? 'Saving…' : jobs ? 'Retry failed' : `✓ Save ${cards.length} cards`}
                   </button>
                 </section>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {selectedOrder.map((origIndex, i) => {
+                  {selectedOrder.map(origIndex => {
                     const row = currentSet.rows[origIndex];
-                    const pair = pairs[i];
-                    const dest = destinations[origIndex] || { setRow: true, listing: false };
-                    return (
-                      <div key={origIndex} className="panel-bordered" style={{ padding: '10px 14px', display: 'grid', gridTemplateColumns: '40px 1fr 220px', gap: 12, alignItems: 'center' }}>
-                        <div className="mono" style={{ fontSize: 16, color: 'var(--orange)', fontWeight: 700, textAlign: 'center' }}>{i + 1}</div>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 0 }}>
-                          {pair?.front
-                            ? <img loading="lazy" decoding="async" src={URL.createObjectURL(pair.front)} alt="" style={{ width: 56, height: 78, objectFit: 'cover', borderRadius: 4, border: '1.5px solid var(--plum)' }} />
-                            : <div style={{ width: 56, height: 78, borderRadius: 4, background: 'var(--cream)', border: '1.5px dashed var(--rule)' }} />}
-                          {pair?.back
-                            ? <img loading="lazy" decoding="async" src={URL.createObjectURL(pair.back)} alt="" style={{ width: 56, height: 78, objectFit: 'cover', borderRadius: 4, border: '1.5px solid var(--plum)' }} />
-                            : <div style={{ width: 56, height: 78, borderRadius: 4, background: 'var(--cream)', border: '1.5px dashed var(--rule)' }} />}
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 13, color: 'var(--plum)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {rowLabel(row)}
-                            </div>
-                            {pair?.front && pair?.back && (
-                              <button onClick={() => swapPair(i)} className="btn btn-ghost btn-sm" type="button" style={{ marginTop: 4, fontSize: 10 }}>↔ Swap front/back</button>
-                            )}
-                          </div>
+                    const small: React.CSSProperties = { fontSize: 10.5, padding: '4px 9px' };
+                    if (skipped.has(origIndex)) {
+                      return (
+                        <div key={origIndex} data-card={String(row['Card #'] ?? '')} className="panel-bordered"
+                          style={{ padding: '6px 14px', display: 'flex', alignItems: 'center', gap: 12, opacity: 0.75, fontSize: 12.5, color: 'var(--ink-mute)' }}>
+                          <span style={{ flex: 1 }}>{rowLabel(row)} · no scan, will not be saved</span>
+                          {!locked && <button type="button" onClick={() => setSkip(origIndex, false)} className="btn btn-ghost btn-sm" style={small}>Put back</button>}
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--ink-soft)' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                            <input type="checkbox" checked={dest.setRow} onChange={e => setDest(origIndex, 'setRow', e.target.checked)} />
-                            📚 Replace in set
-                          </label>
-                          {canSell && (
+                      );
+                    }
+                    const i = cards.indexOf(origIndex);
+                    const pair = pairs[i];
+                    const job = jobs?.[i];
+                    const slabbed = !!String(row['Grading Company'] || '').trim();
+                    const newGrade = gradeToApply(row, { batch: batchGrade, override: gradeOverrides[origIndex] || '', replace: replaceGrades });
+                    return (
+                      <div key={origIndex} data-card={String(row['Card #'] ?? '')} className="panel-bordered"
+                        style={{ padding: '10px 14px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', borderColor: job?.status === 'failed' || !pair ? 'var(--rust)' : undefined }}>
+                        <div className="mono" style={{ width: 30, fontSize: 15, color: 'var(--orange)', fontWeight: 700, textAlign: 'center' }}>{i + 1}</div>
+                        <ScanThumb file={pair?.front ?? null} label="Front" urlFor={previewUrl} />
+                        <ScanThumb file={pair?.back ?? null} label="Back" urlFor={previewUrl} />
+                        <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                          <div style={{ fontSize: 15, color: 'var(--plum)', fontWeight: 700 }}>{rowLabel(row)}</div>
+                          {rowHasImages(row) && !job && (
+                            <div style={{ fontSize: 11.5, color: 'var(--rust)', fontWeight: 600 }}>Replaces the photos already on this card</div>
+                          )}
+                          {!pair && <div style={{ fontSize: 12, color: 'var(--rust)', fontWeight: 600 }}>No scan left for this card</div>}
+                          {job && (
+                            <div style={{ fontSize: 12, fontWeight: 600, color: job.status === 'failed' ? 'var(--rust)' : job.status === 'saved' ? 'var(--teal)' : 'var(--ink-mute)' }}>
+                              {job.status === 'failed' ? job.error : job.status === 'saved' ? '✓ Saved' : job.status === 'saving' ? 'Saving…' : 'Waiting'}
+                            </div>
+                          )}
+                          {!locked && (
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                              <button type="button" onClick={() => setSkip(origIndex, true)} className="btn btn-ghost btn-sm" style={small}>No scan for this card</button>
+                              {pair && <button type="button" onClick={() => setSeq(s => removePair(s, pair))} className="btn btn-ghost btn-sm" style={small}>Remove this scan</button>}
+                              {pair && !(pair.backPos !== null && pair.back === null) && (
+                                <button type="button" onClick={() => setSeq(s => markBackMissing(s, pair, scanMode))} className="btn btn-ghost btn-sm" style={small}>Back is missing</button>
+                              )}
+                              {pair?.front && pair.back && (
+                                <button type="button" onClick={() => setSeq(s => swapPair(s, pair))} className="btn btn-ghost btn-sm" style={small}>↔ Swap</button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ width: 190, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11.5, color: 'var(--ink-soft)' }}>
+                          {slabbed ? (
+                            <span>{String(row['Grading Company'])} {String(row['Grade'] || '')} (unchanged)</span>
+                          ) : locked ? (
+                            <span>{newGrade || String(row['Raw Grade'] || 'No condition')}</span>
+                          ) : (
+                            <select aria-label={`Condition for ${rowLabel(row)}`} value={gradeOverrides[origIndex] || ''}
+                              onChange={e => setGradeOverrides(prev => ({ ...prev, [origIndex]: e.target.value }))}
+                              className="input-sc" style={{ fontSize: 12 }}>
+                              <option value="">{gradeToApply(row, { batch: batchGrade, override: '', replace: replaceGrades }) || String(row['Raw Grade'] || 'No condition')}</option>
+                              {RAW_GRADES.map(g => <option key={g} value={g}>{g} (this card)</option>)}
+                            </select>
+                          )}
+                          {canSell && !locked && (
                             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                              <input type="checkbox" checked={dest.listing} onChange={e => setDest(origIndex, 'listing', e.target.checked)} />
-                              🏷️ Also create draft listing
+                              <input type="checkbox" checked={drafts.has(origIndex)} onChange={e => setDraft([origIndex], e.target.checked)} />
+                              Create draft listing
                             </label>
                           )}
                         </div>
                       </div>
                     );
                   })}
+                  {pairs.slice(cards.length).map((pair, i) => (
+                    <div key={`extra-${i}`} data-extra className="panel-bordered" style={{ padding: '10px 14px', display: 'flex', gap: 14, alignItems: 'center', borderColor: 'var(--rust)' }}>
+                      <div style={{ width: 30 }} />
+                      <ScanThumb file={pair.front} label="Front" urlFor={previewUrl} />
+                      <ScanThumb file={pair.back} label="Back" urlFor={previewUrl} />
+                      <div style={{ flex: 1, fontSize: 13, fontWeight: 600, color: 'var(--rust)' }}>
+                        Extra scan. If the cards slipped earlier, remove the scan that doesn&apos;t belong there. Otherwise remove this one.
+                      </div>
+                      {!locked && <button type="button" onClick={() => setSeq(s => removePair(s, pair))} className="btn btn-ghost btn-sm">Remove this scan</button>}
+                    </div>
+                  ))}
                 </div>
               </>
             )}
@@ -705,5 +764,22 @@ export default function ScanFromSetPage() {
         )}
       </div>
     </div>
+  );
+}
+
+function ScanThumb({ file, label, urlFor }: { file: File | null; label: string; urlFor: (f: File) => string }) {
+  const box: React.CSSProperties = { width: 92, height: 128, borderRadius: 4, flexShrink: 0 };
+  if (!file) {
+    return (
+      <div style={{ ...box, background: 'var(--cream)', border: '1.5px dashed var(--rule)', display: 'grid', placeItems: 'center', fontSize: 10.5, color: 'var(--ink-mute)' }}>
+        No {label.toLowerCase()}
+      </div>
+    );
+  }
+  return (
+    <a href={urlFor(file)} target="_blank" rel="noreferrer" title={`${label}: ${file.name}`} style={{ flexShrink: 0 }}>
+      <img loading="lazy" decoding="async" src={urlFor(file)} alt={`${label} scan ${file.name}`}
+        style={{ ...box, objectFit: 'contain', background: 'var(--paper)', border: '1.5px solid var(--plum)', display: 'block' }} />
+    </a>
   );
 }
