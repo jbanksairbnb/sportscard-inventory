@@ -6,8 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { uploadCardImageWithThumb } from '@/lib/upload-card-image';
 import { getSellerStatus } from '@/lib/sellerGuard';
-import { applyOwnedTransition, setItemsOwned } from '@/lib/inventory';
-import { ITEMS_SLUG } from '@/lib/itemsSource';
+import { setListingsOwned } from '@/lib/auctionInventory';
 import { replaceImageBg } from '@/lib/collageBg';
 import { syncClaimListing } from '@/lib/listingStatusSync';
 import { claimPrice, parseSoldPriceInput } from '@/lib/claimPrice';
@@ -40,6 +39,7 @@ type ListingLite = {
   photos: string[] | null;
   source_set_slug: string | null;
   source_card_number: string | null;
+  source_row_id: string | null;
 };
 
 type Item = {
@@ -311,7 +311,7 @@ export default function ManageClaimSalePage() {
         supabase.from('fb_claim_sales').select('*').eq('id', saleId).eq('user_id', user.id).maybeSingle(),
         supabase.from('fb_claim_sale_lots').select('*').eq('sale_id', saleId).order('lot_number'),
         supabase.from('fb_claim_sale_items')
-          .select('*, listing:listings(id, title, year, brand, card_number, player, photos, source_set_slug, source_card_number)')
+          .select('*, listing:listings(id, title, year, brand, card_number, player, photos, source_set_slug, source_card_number, source_row_id)')
           .eq('user_id', user.id),
         supabase.from('fb_bidders').select('id, name, fb_handle, member_user_id').eq('user_id', user.id).order('name'),
       ]);
@@ -483,28 +483,7 @@ export default function ManageClaimSalePage() {
   async function markInventory(targetItems: Item[], owned: boolean) {
     if (!userId) return;
     const supabase = createClient();
-    const bySet = new Map<string, Set<string>>();
-    for (const it of targetItems) {
-      const slug = it.listing?.source_set_slug;
-      const card = it.listing?.source_card_number;
-      if (!slug || !card) continue;
-      const set = bySet.get(slug) || new Set<string>();
-      set.add(card);
-      bySet.set(slug, set);
-    }
-    for (const [slug, cards] of bySet.entries()) {
-      // Singles & Items lines carry the item id as their "card number".
-      if (slug === ITEMS_SLUG) { await setItemsOwned(supabase, { userId: userId, itemIds: [...cards], owned: owned }); continue; }
-      const { data: setRow } = await supabase
-        .from('sets').select('rows').eq('user_id', userId).eq('slug', slug).maybeSingle();
-      if (!setRow) continue;
-      const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-      const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, { cardNumbers: cards }, owned);
-      if (!touched) continue;
-      await supabase.from('sets').update({
-        rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now(),
-      }).eq('user_id', userId).eq('slug', slug);
-    }
+    await setListingsOwned(supabase, userId, targetItems.map(i => i.listing), owned);
   }
 
   async function setStatus(s: Status) {

@@ -8,9 +8,9 @@ import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import LotValuesModal from '@/components/LotValuesModal';
 import { getSellerStatus } from '@/lib/sellerGuard';
-import { applyOwnedTransition, setItemsOwned } from '@/lib/inventory';
-import { ITEMS_SLUG } from '@/lib/itemsSource';
-import { substitute, listingVars } from '@/lib/fbAuctionText';
+import { setListingsOwned } from '@/lib/auctionInventory';
+import { substitute, listingVars, type AuctionListing } from '@/lib/fbAuctionText';
+import { setBreakComment } from '@/lib/setBreak';
 import { logBidEvent } from '@/lib/fbBidEvents';
 import { syncAuctionListings } from '@/lib/listingStatusSync';
 import SCLogo from '@/components/SCLogo';
@@ -32,6 +32,7 @@ type Listing = {
   grade: string | null;
   source_set_slug: string | null;
   source_card_number: string | null;
+  source_row_id: string | null;
 };
 
 type Lot = {
@@ -62,6 +63,8 @@ type Auction = {
   notes: string | null;
   group_id: string | null;
   template_id: string | null;
+  kind?: string | null;
+  post_body?: string | null;
   fb_groups?: { name: string; url: string | null } | null;
   fb_auction_templates?: {
     name: string;
@@ -155,7 +158,7 @@ export default function ManageFbAuctionPage() {
           .select('*, fb_groups(name, url), fb_auction_templates(name, template_type, post_header, post_footer, lot_template)')
           .eq('id', auctionId).eq('user_id', user.id).maybeSingle(),
         supabase.from('fb_auction_lots')
-          .select('*, listing:listings(id, title, year, brand, card_number, player, tag_number, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number)')
+          .select('*, listing:listings(id, title, year, brand, card_number, player, tag_number, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number, source_row_id)')
           .eq('auction_id', auctionId).order('lot_number'),
         supabase.from('fb_bidders').select('id, name, fb_handle, member_user_id').eq('user_id', user.id).order('name'),
       ]);
@@ -168,7 +171,7 @@ export default function ManageFbAuctionPage() {
       if (missing.length > 0) {
         const { data: listingRows } = await supabase
           .from('listings')
-          .select('id, title, year, brand, card_number, player, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number')
+          .select('id, title, year, brand, card_number, player, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number, source_row_id')
           .in('id', missing);
         const byId = new Map((listingRows || []).map((r: { id: string }) => [r.id, r]));
         lotsRaw = lotsRaw.map(l => l.listing
@@ -381,35 +384,7 @@ export default function ManageFbAuctionPage() {
   async function markLotsInventory(targetLots: Lot[], owned: boolean) {
     if (!userId) return;
     const supabase = createClient();
-    // Group source rows by set slug so we update each set once.
-    const bySet = new Map<string, Set<string>>();
-    for (const l of targetLots) {
-      const slug = l.listing?.source_set_slug;
-      const card = l.listing?.source_card_number;
-      if (!slug || !card) continue;
-      const set = bySet.get(slug) || new Set<string>();
-      set.add(card);
-      bySet.set(slug, set);
-    }
-    for (const [slug, cards] of bySet.entries()) {
-      // Singles & Items lines carry the item id as their "card number".
-      if (slug === ITEMS_SLUG) { await setItemsOwned(supabase, { userId: userId, itemIds: [...cards], owned: owned }); continue; }
-      const { data: setRow } = await supabase
-        .from('sets')
-        .select('rows')
-        .eq('user_id', userId)
-        .eq('slug', slug)
-        .maybeSingle();
-      if (!setRow) continue;
-      const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-      const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, { cardNumbers: cards }, owned);
-      if (!touched) continue;
-      await supabase
-        .from('sets')
-        .update({ rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now() })
-        .eq('user_id', userId)
-        .eq('slug', slug);
-    }
+    await setListingsOwned(supabase, userId, targetLots.map(l => l.listing), owned);
   }
 
   async function setStatus(s: Status) {
@@ -577,17 +552,22 @@ export default function ManageFbAuctionPage() {
   const postDetails = useMemo(() => {
     if (!auction) return null;
     const tpl = auction.fb_auction_templates;
-    const isSingle = (tpl?.template_type === 'single') || (lots.length === 1 && tpl?.template_type !== 'multi');
+    const isSetBreak = auction.kind === 'set_break';
+    const isSingle = !isSetBreak && (tpl?.template_type === 'single') || (lots.length === 1 && tpl?.template_type !== 'multi');
     const sortedLots = [...lots].sort((a, b) => a.lot_number - b.lot_number);
     const minBidStr = sortedLots[0]?.starting_bid != null ? String(sortedLots[0].starting_bid) : '';
     const lotComments = sortedLots.map(l => {
-      const text = l.listing && tpl?.lot_template
+      const text = l.listing && isSetBreak
+        ? setBreakComment(tpl?.lot_template, l.listing as unknown as AuctionListing, l.lot_number, l.starting_bid)
+        : l.listing && tpl?.lot_template
         ? substitute(tpl.lot_template, listingVars(l.listing, l.lot_number, l.starting_bid != null ? String(l.starting_bid) : minBidStr))
         : '';
       return { lot_id: l.id, lot_number: l.lot_number, listing: l.listing, comment_url: l.comment_url, text };
     });
     let parentBody = '';
-    if (isSingle && sortedLots[0]?.listing) {
+    if (isSetBreak && auction.post_body) {
+      parentBody = auction.post_body;
+    } else if (isSingle && sortedLots[0]?.listing) {
       const body = tpl?.post_header
         ? substitute(tpl.post_header, listingVars(sortedLots[0].listing, undefined, minBidStr))
         : '';
@@ -712,6 +692,9 @@ export default function ManageFbAuctionPage() {
               <div className="display" style={{ fontSize: 16, color: 'var(--plum)', flex: 1 }}>
                 {postDetails.isSingle ? 'Post Details — single-card auction' : `Post Details — ${postDetails.lotComments.length} lots`}
               </div>
+              {auction.kind === 'set_break' && (
+                <Link href={`/fb-auctions/${auction.id}/post`} className="btn btn-primary btn-sm">Posting screen →</Link>
+              )}
               {auction.fb_auction_templates?.name && (
                 <span className="mono" style={{ fontSize: 11, color: 'var(--ink-mute)' }}>
                   Template: {auction.fb_auction_templates.name}
