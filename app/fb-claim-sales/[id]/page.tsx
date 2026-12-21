@@ -499,7 +499,7 @@ export default function ManageClaimSalePage() {
         .from('sets').select('rows').eq('user_id', userId).eq('slug', slug).maybeSingle();
       if (!setRow) continue;
       const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-      const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, cards, owned);
+      const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, { cardNumbers: cards }, owned);
       if (!touched) continue;
       await supabase.from('sets').update({
         rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now(),
