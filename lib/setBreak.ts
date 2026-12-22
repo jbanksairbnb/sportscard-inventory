@@ -115,9 +115,11 @@ export function commonCondition(rawGrades: (string | null | undefined)[]): strin
 export function setBreakComment(template: string | null | undefined, l: AuctionListing, lotNumber: number, bid: number | null): string {
   const tpl = str(template) || DEFAULT_LOT_TEMPLATE;
   const amount = bid === null ? '' : formatBid(bid);
-  const parts = [substitute(tpl, listingVars(l, lotNumber, amount)).trim()];
-  const condition = conditionNote(l);
-  if (condition && !/\{(condition_note|raw_grade|grade)\}/.test(tpl)) parts.push(condition);
+  // Raw cards leave their condition to the main post; a graded card shows its grade.
+  const card = l.condition_type === 'graded' ? l : { ...l, raw_grade: null };
+  const parts = [substitute(tpl, listingVars(card, lotNumber, amount)).trim()];
+  const grade = conditionNote(card);
+  if (grade && !/\{(condition_note|grade)\}/.test(tpl)) parts.push(grade);
   if (amount && !tpl.includes('{starting_bid}')) parts.push(`SB $${amount}`);
   return parts.join(' · ');
 }

@@ -25,7 +25,7 @@ Posting to Facebook, watching bids, closing lots. Changing Single Card or Multi-
 - **Bids:** one for all, override per card.
 - **Post:** from the seller's multi template, with set, count and overall condition; editable. An "SB $n" in the template is changed to the chosen bid.
 - **Highlight:** up to 6 starred cards large, the rest in a grid, set name, count and condition across the top.
-- **Comments:** the template's lot line, plus condition and starting bid when the template doesn't include them. Front and back side by side.
+- **Comments:** the template's lot line, plus the starting bid when the template doesn't include it. Raw condition is given only in the main post; graded cards show their grade (changed 2026-12-22). Front and back side by side.
 - **Posting screen:** main post first, then each card: Copy text, Copy photo, Posted/Next. Marking the main post as up takes the auction live.
 
 ## Data
