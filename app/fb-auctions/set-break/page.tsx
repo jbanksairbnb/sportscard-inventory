@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import AuctionHeader from '@/components/AuctionHeader';
 import SCLogo from '@/components/SCLogo';
 import Thumb from '@/components/Thumb';
+import { deleteAuctionAndRelease } from '@/lib/auctionDelete';
 import { buildScanDraft } from '@/lib/scanOrder';
 import { getSellerStatus } from '@/lib/sellerGuard';
 import {
@@ -20,6 +21,7 @@ import { uploadCardImageWithThumb } from '@/lib/upload-card-image';
 
 type SetInfo = { slug: string; title: string | null; year: number | null; brand: string | null };
 type Template = { id: string; name: string; post_header: string | null; post_footer: string | null; lot_template: string | null; is_default: boolean };
+type Holder = { id: string; title: string };
 type Group = { id: string; name: string };
 
 const LISTING_COLS = 'id, title, description, year, brand, card_number, player, condition_type, raw_grade, grading_company, grade, photos, source_set_slug, source_card_number, source_row_id, listing_type';
@@ -49,7 +51,8 @@ function SetBreakInner() {
   const [sets, setSets] = useState<SetInfo[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
-  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const [holders, setHolders] = useState<Map<string, Holder>>(new Map()); // listing id → draft auction using it
+  const [held, setHeld] = useState<{ holder: Holder; numbers: string[] }[]>([]);
 
   const [slug, setSlug] = useState('');
   const [source, setSource] = useState<{ rows: SetRow[]; listings: BreakListing[] } | null>(null);
@@ -74,14 +77,21 @@ function SetBreakInner() {
   const set = sets.find(s => s.slug === slug) || null;
   const template = templates.find(t => t.id === templateId);
 
-  const useCards = useCallback((info: SetInfo, src: { rows: SetRow[]; listings: BreakListing[] }, busyListings: Set<string>, inc: string, exc: string) => {
-    const r = resolveBreakCards({ set: info, rows: src.rows, listings: src.listings, busyIds: busyListings, include: inc, exclude: exc });
+  const useCards = useCallback((info: SetInfo, src: { rows: SetRow[]; listings: BreakListing[] }, inDrafts: Map<string, Holder>, inc: string, exc: string) => {
+    const r = resolveBreakCards({ set: info, rows: src.rows, listings: src.listings, busyIds: new Set(inDrafts.keys()), include: inc, exclude: exc });
     setCards(r.cards);
     setNotes([
       r.notFound.length ? `Not on this checklist: ${asList(r.notFound)}` : '',
       r.unavailable.length ? `No listing, and not marked owned: ${asList(r.unavailable)}` : '',
-      r.busy.length ? `Already in a draft auction: ${asList(r.busy)}` : '',
     ].filter(Boolean));
+    const groups = new Map<string, { holder: Holder; numbers: string[] }>();
+    for (const b of r.busy) {
+      const holder = inDrafts.get(b.listingId)!;
+      const g = groups.get(holder.id) ?? { holder, numbers: [] };
+      g.numbers.push(b.number);
+      groups.set(holder.id, g);
+    }
+    setHeld([...groups.values()]);
     setBidOverrides({});
     setStars([]);
     setPostEdit(null);
@@ -91,7 +101,7 @@ function SetBreakInner() {
   const openSet = useCallback(async (uid: string, info: SetInfo) => {
     const supabase = createClient();
     setError('');
-    setSource(null); setCards([]); setNotes([]);
+    setSource(null); setCards([]); setNotes([]); setHeld([]);
     setTitle(`${info.title || [info.year, info.brand].filter(Boolean).join(' ')} Set Break`);
     const [{ data, error: err }, listings] = await Promise.all([
       supabase.from('sets').select('rows').eq('user_id', uid).eq('slug', info.slug).single(),
@@ -119,22 +129,23 @@ function SetBreakInner() {
         supabase.from('sets').select('slug, title, year, brand').eq('user_id', user.id).order('year'),
         supabase.from('fb_auction_templates').select('*').eq('user_id', user.id).eq('template_type', 'multi').order('updated_at', { ascending: false }),
         supabase.from('fb_groups').select('id, name').eq('user_id', user.id).order('name'),
-        supabase.from('fb_auctions').select('id').eq('user_id', user.id).eq('status', 'draft'),
+        supabase.from('fb_auctions').select('id, title').eq('user_id', user.id).eq('status', 'draft'),
       ]);
-      const draftIds = (draftRes.data || []).map(a => a.id as string);
+      const drafts = new Map(((draftRes.data || []) as Holder[]).map(a => [a.id, a]));
+      const draftIds = [...drafts.keys()];
       const { data: draftLots } = draftIds.length
-        ? await supabase.from('fb_auction_lots').select('listing_id').in('auction_id', draftIds)
+        ? await supabase.from('fb_auction_lots').select('listing_id, auction_id').in('auction_id', draftIds)
         : { data: [] };
       if (stale) return;
       const allSets = (setsRes.data || []) as SetInfo[];
       const tpls = (tplRes.data || []) as Template[];
-      const inDrafts = new Set((draftLots || []).map(l => String(l.listing_id)));
+      const inDrafts = new Map((draftLots || []).map(l => [String(l.listing_id), drafts.get(String(l.auction_id))!]));
       setUserId(user.id);
       setSets(allSets);
       setTemplates(tpls);
       setTemplateId((tpls.find(t => t.is_default) || tpls[0])?.id || '');
       setGroups((groupRes.data || []) as Group[]);
-      setBusyIds(inDrafts);
+      setHolders(inDrafts);
       const asked = allSets.find(s => s.slug === askedSet);
       if (asked) {
         setSlug(asked.slug);
@@ -166,7 +177,7 @@ function SetBreakInner() {
   const postBody = postEdit ?? autoPost;
 
   const withPhotos = cards.filter(c => listingFor(c).photos?.[0]);
-  const subtitle = [`${cards.length} CARDS`, condition].filter(Boolean).join(' · ');
+  const subtitle = [`${cards.length} CARD${cards.length === 1 ? '' : 'S'}`, condition].filter(Boolean).join(' · ');
   const highlightKey = JSON.stringify([title, subtitle, stars, withPhotos.map(c => c.number)]);
 
   const lastUrl = useRef('');
@@ -246,6 +257,19 @@ function SetBreakInner() {
     }
   }
 
+  async function discardDraft(holder: Holder) {
+    if (!set || !source) return;
+    if (!confirm(`Delete the draft auction "${holder.title}"? Its cards can then be used here.`)) return;
+    setBusy('discard'); setError('');
+    try {
+      await deleteAuctionAndRelease(createClient(), userId, holder.id);
+      const left = new Map([...holders].filter(([, h]) => h.id !== holder.id));
+      setHolders(left);
+      useCards(set, source, left, include, exclude);
+    } catch (e) { setError(`Could not delete that draft: ${(e as Error).message}`); }
+    setBusy('');
+  }
+
   if (loading) return <Loading />;
 
   const label: React.CSSProperties = { fontSize: 12, fontWeight: 700, color: 'var(--ink-soft)', display: 'block' };
@@ -258,7 +282,7 @@ function SetBreakInner() {
       <div style={{ maxWidth: 1080, margin: '0 auto', padding: '28px 28px 80px', display: 'flex', flexDirection: 'column', gap: 16 }}>
         <section className="panel-bordered" style={{ padding: '18px 22px' }}>
           <div className="display" style={{ fontSize: 18, color: 'var(--plum)', marginBottom: 12 }}>1. Pick the cards</div>
-          <form onSubmit={e => { e.preventDefault(); if (set && source) useCards(set, source, busyIds, include, exclude); }}
+          <form onSubmit={e => { e.preventDefault(); if (set && source) useCards(set, source, holders, include, exclude); }}
             style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <label style={{ ...label, flex: '2 1 240px' }}>Set
               <select value={slug} className="input-sc" style={field}
@@ -278,6 +302,14 @@ function SetBreakInner() {
             </button>
           </form>
           {notes.map(n => <div key={n} style={{ marginTop: 10, fontSize: 12.5, color: 'var(--rust)', fontWeight: 600 }}>{n}</div>)}
+          {held.map(({ holder, numbers }) => (
+            <div key={holder.id} style={{ marginTop: 10, fontSize: 12.5, color: 'var(--rust)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span>Already in the draft auction <Link href={`/fb-auctions/${holder.id}`} style={{ color: 'var(--teal)', textDecoration: 'underline' }}>{holder.title}</Link>: {asList(numbers)}</span>
+              <button type="button" onClick={() => discardDraft(holder)} disabled={!!busy} className="btn btn-ghost btn-sm">
+                {busy === 'discard' ? 'Deleting…' : 'Delete that draft'}
+              </button>
+            </div>
+          ))}
         </section>
 
         {error && (

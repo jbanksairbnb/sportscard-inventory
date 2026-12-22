@@ -43,7 +43,7 @@ export function resolveBreakCards(args: {
   busyIds: Set<string>;     // listings already in another draft auction
   include: string;
   exclude: string;
-}): { cards: BreakCard[]; notFound: string[]; unavailable: string[]; busy: string[] } {
+}): { cards: BreakCard[]; notFound: string[]; unavailable: string[]; busy: { number: string; listingId: string }[] } {
   const { set, rows, listings, busyIds } = args;
   const rowsByNumber = new Map<string, SetRow[]>();
   for (const r of rows) {
@@ -67,7 +67,7 @@ export function resolveBreakCards(args: {
   const cards: BreakCard[] = [];
   const notFound: string[] = [];
   const unavailable: string[] = [];
-  const busy: string[] = [];
+  const busy: { number: string; listingId: string }[] = [];
   for (const n of numbers) {
     const copies = rowsByNumber.get(n);
     if (!copies) { notFound.push(n); continue; }
@@ -84,7 +84,7 @@ export function resolveBreakCards(args: {
     }
     const row = copies.find(r => str(r['Owned']).toLowerCase() === 'yes' && !listedRows.has(str(r['_id'])));
     // An unlinked listing may be this very copy, so don't list it twice.
-    if (found.length > 0) busy.push(number);
+    if (found.length > 0) busy.push({ number, listingId: found[0].id });
     else if (row) cards.push({ number, player: str(row['Player']), listing: null, row });
     else unavailable.push(number);
   }
@@ -133,7 +133,7 @@ export function setBreakPost(args: {
     auction_title: title, lot_count: String(args.count), ends_at: '', starting_bid: formatBid(args.bid),
   }).replace(/\b(SB|Starting bid):?\s*\$\s?\d+(\.\d+)?/gi, (_, label) => `${label} ${bid}`);
   const header = fill(args.header), footer = fill(args.footer);
-  const summary = [`${args.count} cards`, args.condition && `${args.condition} overall`].filter(Boolean).join(' · ');
+  const summary = [`${args.count} card${args.count === 1 ? '' : 's'}`, args.condition && `${args.condition} overall`].filter(Boolean).join(' · ');
   const saysBid = /\b(SB|Starting bid)\b/i.test(`${header}\n${footer}`);
   return [
     title && !header.includes(title) ? title : '',
@@ -141,6 +141,14 @@ export function setBreakPost(args: {
     [summary, 'Each card is its own comment. Bid by replying to that card.', saysBid ? '' : `SB ${bid}`].filter(Boolean).join('\n'),
     footer,
   ].filter(Boolean).join('\n\n');
+}
+
+/** The whole auction as plain text, for a posting assistant to work from. */
+export function postKit(args: { postBody: string; highlightUrl: string | null; comments: { lotNumber: number; text: string; photoUrl: string | null }[] }): string {
+  return [
+    `MAIN POST\n${args.postBody}\n\nMAIN POST PHOTO: ${args.highlightUrl || 'none'}`,
+    ...args.comments.map(c => `COMMENT ${c.lotNumber}\n${c.text}\nPHOTO: ${c.photoUrl || 'none'}`),
+  ].join('\n\n----------\n\n');
 }
 
 export type Box = { x: number; y: number; w: number; h: number };

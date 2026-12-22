@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { getSellerStatus } from '@/lib/sellerGuard';
 import { logBidEvent, updateBidEvent, deleteBidEvent, fetchLotBidStats, fetchLotBidHistory, type LotBidStats, type BidHistoryEvent } from '@/lib/fbBidEvents';
+import { deleteAuctionAndRelease } from '@/lib/auctionDelete';
 import { syncAuctionListings } from '@/lib/listingStatusSync';
 import SCLogo from '@/components/SCLogo';
 
@@ -454,17 +455,16 @@ export default function FbAuctionsPage() {
       `  · all ${lotCount} lot${lotCount === 1 ? '' : 's'} (bids, winners, settlement state)`,
       `  · this auction's contribution to every bidder's history (Bids / Won / Spent counts on the Bidders page will drop)`,
       ``,
+      ...(a.status === 'live' ? [`Cards that haven't sold go back into your inventory.`, ``] : []),
       `Bidder profiles in your Bidders list are kept — only the activity tied to this auction is wiped.`,
       ``,
       `This cannot be undone. Continue?`,
     ].join('\n');
     if (!confirm(warning)) return;
-    const supabase = createClient();
-    // Delete in dependency order: bidder activity → lots → auction
-    await supabase.from('fb_bidder_activity').delete().eq('auction_id', a.id);
-    await supabase.from('fb_auction_lots').delete().eq('auction_id', a.id);
-    const { error } = await supabase.from('fb_auctions').delete().eq('id', a.id);
-    if (error) { alert('Delete failed: ' + error.message); return; }
+    if (!userId) return;
+    try {
+      await deleteAuctionAndRelease(createClient(), userId, a.id);
+    } catch (e) { alert('Delete failed: ' + (e as Error).message); return; }
     setAuctions(prev => prev.filter(x => x.id !== a.id));
   }
   function getLotValue<K extends keyof LotRow>(lot: LotRow, key: K): LotRow[K] {

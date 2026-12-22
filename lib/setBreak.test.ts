@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resolveBreakCards, parseBid, commonCondition, setBreakComment, setBreakPost, highlightLayout, photoFileName,
+  resolveBreakCards, parseBid, commonCondition, setBreakComment, setBreakPost, highlightLayout, photoFileName, postKit,
   type BreakListing,
 } from './setBreak.ts';
 import { ownedSelectors } from './ownedSelectors.ts';
@@ -38,7 +38,7 @@ test('listings from another set or year are ignored', () => {
 
 test('a card already in a draft auction is named, not listed twice', () => {
   const r = resolve([R('r5', '5', 'Munson')], [L('a', '5', 'Munson')], '5', ['a']);
-  assert.deepEqual([r.cards.length, r.busy], [0, ['5']]);
+  assert.deepEqual([r.cards.length, r.busy], [0, [{ number: '5', listingId: 'a' }]]);
 });
 
 test('numbers off the checklist are reported', () => {
@@ -92,6 +92,12 @@ test('highlight fits any mix without overlaps or overflow', () => {
   }
   const h = highlightLayout(6, 91);
   assert.ok(h.stars[0].w > h.rest[0].w * 1.8);
+});
+
+test('post kit lists the post and each comment in order with its photo', () => {
+  const kit = postKit({ postBody: 'Hello', highlightUrl: 'https://x/h.jpg', comments: [
+    { lotNumber: 1, text: '1. A · SB $1', photoUrl: 'https://x/1.jpg' }, { lotNumber: 2, text: '2. B · SB $1', photoUrl: null }] });
+  assert.equal(kit, 'MAIN POST\nHello\n\nMAIN POST PHOTO: https://x/h.jpg\n\n----------\n\nCOMMENT 1\n1. A · SB $1\nPHOTO: https://x/1.jpg\n\n----------\n\nCOMMENT 2\n2. B · SB $1\nPHOTO: none');
 });
 
 test('photo names sort in lot order', () => {
