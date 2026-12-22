@@ -54,12 +54,15 @@ test('most common condition', () => {
   assert.equal(commonCondition([null]), '');
 });
 
-test('comment adds condition and bid only when the template lacks them', () => {
+test('comment leaves out raw condition, and adds grade and bid when the template lacks them', () => {
   const l = L('a', '5', 'Thurman Munson', { brand: 'Topps' });
-  assert.equal(setBreakComment('{lot_number}. {year} {brand} #{card_number} {player}', l, 5, 10), '5. 1971 Topps #5 Thurman Munson · EX · SB $10');
-  assert.equal(setBreakComment('', l, 1, 1.5), '1. 1971 Topps #5 Thurman Munson · EX · SB $1.50');
-  assert.equal(setBreakComment('#{lot_number} {player} {condition_note} SB ${starting_bid}', l, 2, 3), '#2 Thurman Munson EX SB $3');
-  assert.match(setBreakComment('', { ...l, condition_type: 'graded', grading_company: 'PSA', grade: '6' }, 1, 1), /PSA 6/);
+  assert.equal(setBreakComment('{lot_number}. {year} {brand} #{card_number} {player}', l, 5, 10), '5. 1971 Topps #5 Thurman Munson · SB $10');
+  assert.equal(setBreakComment('', l, 1, 1.5), '1. 1971 Topps #5 Thurman Munson · SB $1.50');
+  assert.equal(setBreakComment('#{lot_number} {player} SB ${starting_bid}', l, 2, 3), '#2 Thurman Munson SB $3');
+  assert.doesNotMatch(setBreakComment('{player} {condition_note} {raw_grade}', l, 1, 1), /EX/);
+  const psa = { ...l, condition_type: 'graded' as const, grading_company: 'PSA', grade: '6' };
+  assert.equal(setBreakComment('', psa, 1, 1), '1. 1971 Topps #5 Thurman Munson · PSA 6 · SB $1');
+  assert.equal(setBreakComment('{player} {condition_note}', psa, 1, 1), 'Thurman Munson PSA 6 · SB $1');
 });
 
 const header = '{auction_title}\n\nBidding rules:\n- SB $1\n- Increments of $1';
