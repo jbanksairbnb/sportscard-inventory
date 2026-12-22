@@ -818,6 +818,7 @@ export default function FbAuctionsPage() {
           <div className="eyebrow" style={{ fontSize: 11, color: 'var(--orange)' }}>★ FB Auctions ★</div>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
             <Link href="/fb-auctions/new" className="btn btn-primary btn-sm">+ New Auction</Link>
+            <Link href="/fb-auctions/bids" className="btn btn-outline btn-sm">Bid Desk</Link>
             <Link href="/fb-claim-sales" className="btn btn-ghost btn-sm">Claim Sales</Link>
             <Link href="/fb-auctions/templates" className="btn btn-ghost btn-sm">Templates</Link>
             <Link href="/fb-auctions/bidders" className="btn btn-ghost btn-sm">Bidders</Link>
@@ -1222,14 +1223,14 @@ export default function FbAuctionsPage() {
                         newest-first is entered backwards). */}
                     {[...historyEvents].sort((a, b) => {
                       const aa = a.amount ?? -1, bb = b.amount ?? -1;
-                      return aa !== bb ? aa - bb : a.created_at.localeCompare(b.created_at);
+                      return aa !== bb ? aa - bb : Date.parse(a.bid_at ?? a.created_at) - Date.parse(b.bid_at ?? b.created_at);
                     }).map((e, i) => {
                       const editing = editEventId === e.id;
                       return (
                         <tr key={e.id} style={{ borderTop: '1px solid var(--rule)', fontSize: 12.5, color: 'var(--plum)' }}>
                           <td className="mono" style={{ padding: '6px 14px', color: 'var(--ink-mute)' }}>{i + 1}</td>
                           <td className="mono" style={{ padding: '6px 14px' }}>
-                            {new Date(e.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                            {new Date(e.bid_at ?? e.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
                           </td>
                           <td style={{ padding: '6px 14px' }}>
                             {editing ? (

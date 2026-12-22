@@ -11,6 +11,31 @@ type LotToDelete = {
 };
 
 /**
+ * Put unsold cards from a live auction back: into the seller's inventory, and
+ * their listings off "sold". Safe to repeat. Throws if the listings can't be
+ * changed.
+ */
+export async function releaseUnsold(
+  supabase: SupabaseClient,
+  userId: string,
+  kind: string | null,
+  lots: { listing_id: string | null; listing: ListingSource | null }[],
+): Promise<void> {
+  await setListingsOwned(supabase, userId, lots.map(l => l.listing), true);
+  const held = lots.filter(l => l.listing_id);
+  // Set-break cards usually went from draft straight into the auction. Put
+  // those back as drafts, so this never offers them on the marketplace.
+  const toDraft = held.filter(l => kind === 'set_break' && l.listing?.source_row_id).map(l => l.listing_id!);
+  if (toDraft.length > 0) {
+    const { error } = await supabase.from('listings')
+      .update({ status: 'draft', sold_channel: null, sold_state: null, sold_price: null, sold_at: null })
+      .in('id', toDraft).eq('user_id', userId).eq('status', 'sold');
+    if (error) throw new Error(error.message);
+  }
+  await clearListingSale(supabase, userId, held.map(l => l.listing_id!).filter(id => !toDraft.includes(id)));
+}
+
+/**
  * Delete an auction and give back the cards it was holding. A live auction has
  * taken its cards out of inventory and off the marketplace, so the ones that
  * haven't sold are put back first; if the delete then fails it can be repeated.
@@ -30,18 +55,9 @@ export async function deleteAuctionAndRelease(supabase: SupabaseClient, userId: 
   const lots = (lotRes.data || []) as unknown as LotToDelete[];
 
   if (auction.status === 'live') {
-    await setListingsOwned(supabase, userId, lots.filter(l => l.status === 'open' || l.status === 'no_sale').map(l => l.listing), true);
-    const open = lots.filter(l => l.status === 'open' && l.listing_id);
-    // Set-break cards usually went from draft straight into the auction. Put
-    // those back as drafts, so deleting never offers them on the marketplace.
-    const toDraft = open.filter(l => auction.kind === 'set_break' && l.listing?.source_row_id).map(l => l.listing_id!);
-    if (toDraft.length > 0) {
-      const { error } = await supabase.from('listings')
-        .update({ status: 'draft', sold_channel: null, sold_state: null, sold_price: null, sold_at: null })
-        .in('id', toDraft).eq('user_id', userId).eq('status', 'sold');
-      if (error) throw new Error(error.message);
-    }
-    await clearListingSale(supabase, userId, open.map(l => l.listing_id!).filter(id => !toDraft.includes(id)));
+    // Not the no-sale ones: they were given back when they ended, and may have
+    // been sold somewhere else since.
+    await releaseUnsold(supabase, userId, auction.kind, lots.filter(l => l.status === 'open'));
   }
 
   // Dependency order: bidder activity, lots, auction.

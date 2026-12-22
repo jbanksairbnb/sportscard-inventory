@@ -150,6 +150,7 @@ export type BidHistoryEvent = {
   bidder_name: string | null;
   bidder_fb_handle: string | null;
   created_at: string;
+  bid_at: string | null; // when it was made on Facebook, if recorded
 };
 
 export async function fetchLotBidHistory(
@@ -158,7 +159,7 @@ export async function fetchLotBidHistory(
 ): Promise<BidHistoryEvent[]> {
   const { data, error } = await supabase
     .from('fb_auction_bid_events')
-    .select('id, amount, bidder_id, bidder_name, bidder_fb_handle, created_at')
+    .select('id, amount, bidder_id, bidder_name, bidder_fb_handle, created_at, bid_at')
     .eq('lot_id', lotId)
     .order('created_at', { ascending: true });
   if (error || !data) return [];
