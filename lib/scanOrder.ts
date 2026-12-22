@@ -12,13 +12,13 @@ const key = (v: unknown): string => str(v).toLowerCase();
 // Far above any real set; stops a typo like 1-99999999 from locking the page.
 const MAX_RANGE = 5000;
 
-function expand(text: string, known: Map<string, number[]>): { numbers: string[]; unreadable: string[] } {
+function expand(text: string, isCard: (key: string) => boolean): { numbers: string[]; unreadable: string[] } {
   const numbers: string[] = [];
   const unreadable: string[] = [];
   const tokens = text.replace(/[–—]/g, '-').replace(/\s*-\s*/g, '-').split(/[\s,;]+/).filter(Boolean);
   for (const raw of tokens) {
     const token = raw.replace(/^#/, '');
-    if (known.has(key(token))) { numbers.push(key(token)); continue; }
+    if (isCard(key(token))) { numbers.push(key(token)); continue; }
     const range = token.match(/^(\d+)-#?(\d+)$/);
     if (range) {
       const from = Number(range[1]), to = Number(range[2]);
@@ -33,19 +33,29 @@ function expand(text: string, known: Map<string, number[]>): { numbers: string[]
   return { numbers, unreadable };
 }
 
+// Card numbers named by "1-100, 555" minus the exceptions, lower-cased and in
+// the order typed. `isCard` says whether a token is itself a card number, so
+// that BB-12 or 5-7 isn't read as a range when such a card exists.
+export function expandCardNumbers(isCard: (key: string) => boolean, include: string, exclude: string): { numbers: string[]; unreadable: string[] } {
+  const inc = expand(include, isCard);
+  const exc = expand(exclude, isCard);
+  const skip = new Set(exc.numbers);
+  return {
+    numbers: [...new Set(inc.numbers)].filter(n => !skip.has(n)),
+    unreadable: [...inc.unreadable, ...exc.unreadable],
+  };
+}
+
 export function selectByNumbers(rows: SetRow[], include: string, exclude: string): { indexes: number[]; notFound: string[] } {
   const known = new Map<string, number[]>();
   rows.forEach((r, i) => {
     const k = key(r['Card #']);
     if (k) known.set(k, [...(known.get(k) ?? []), i]);
   });
-  const inc = expand(include, known);
-  const exc = expand(exclude, known);
-  const skip = new Set(exc.numbers);
+  const { numbers, unreadable } = expandCardNumbers(k => known.has(k), include, exclude);
   const indexes: number[] = [];
   const notFound: string[] = [];
-  for (const n of new Set(inc.numbers)) {
-    if (skip.has(n)) continue;
+  for (const n of numbers) {
     const copies = known.get(n);
     if (!copies) { notFound.push(n); continue; }
     const main = copies.filter(i => !isExtraCopy(rows[i]));
@@ -55,7 +65,7 @@ export function selectByNumbers(rows: SetRow[], include: string, exclude: string
   // set's rows but in their numbered place in the physical stack.
   indexes.sort((a, b) =>
     str(rows[a]['Card #']).localeCompare(str(rows[b]['Card #']), undefined, { numeric: true }) || a - b);
-  return { indexes, notFound: [...notFound, ...inc.unreadable, ...exc.unreadable] };
+  return { indexes, notFound: [...notFound, ...unreadable] };
 }
 
 export type ScanMode = 'interleaved' | 'fronts-then-backs';

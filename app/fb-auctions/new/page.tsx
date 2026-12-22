@@ -6,10 +6,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { fetchAll } from '@/lib/supabase/fetchAll';
 import { getSellerStatus } from '@/lib/sellerGuard';
-import { applyOwnedTransition, setItemsOwned } from '@/lib/inventory';
-import { ITEMS_SLUG } from '@/lib/itemsSource';
+import { setListingsOwned } from '@/lib/auctionInventory';
 import { syncAuctionListings } from '@/lib/listingStatusSync';
-import { replaceImageBg } from '@/lib/collageBg';
+import { buildSideBySide, downloadBlob } from '@/lib/cardImages';
 import SCLogo from '@/components/SCLogo';
 import {
   BidderSuggestionsPanel,
@@ -40,6 +39,7 @@ type Listing = {
   status: string;
   source_set_slug: string | null;
   source_card_number: string | null;
+  source_row_id: string | null;
   listing_type: string | null;
   set_slug: string | null;
 };
@@ -96,60 +96,6 @@ function defaultAuctionTitle(l: Listing): string {
     l.card_number ? `#${l.card_number}` : '',
   ].filter(Boolean);
   return parts.join(' ').trim();
-}
-
-function loadImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to load image'));
-    img.src = url;
-  });
-}
-
-async function buildSideBySide(frontUrl: string, backUrl: string | null, bgColor: string = '#ffffff'): Promise<Blob | null> {
-  try {
-    const front = await loadImage(frontUrl);
-    const back = backUrl ? await loadImage(backUrl).catch(() => null) : null;
-    const frontSrc = replaceImageBg(front, bgColor);
-    const backSrc = back ? replaceImageBg(back, bgColor) : null;
-    const fw = frontSrc.width, fh = frontSrc.height;
-    const bw = backSrc?.width || 0, bh = backSrc?.height || 0;
-    const gap = backSrc ? 60 : 0;
-    // Cards are taller than they are wide, so equal horizontal/vertical
-    // padding visually reads as a tall frame. Side padding stays smaller
-    // than the inter-card gap, top/bottom is trimmed further so the
-    // cards fill more of the canvas vertically.
-    const outerX = 34;
-    const outerY = 17;
-    const innerW = fw + (backSrc ? bw + gap : 0);
-    const innerH = Math.max(fh, bh);
-    const w = innerW + outerX * 2;
-    const h = innerH + outerY * 2;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(frontSrc, outerX, outerY + (innerH - fh) / 2);
-    if (backSrc) {
-      ctx.drawImage(backSrc, outerX + fw + gap, outerY + (innerH - bh) / 2);
-    }
-    return await new Promise<Blob | null>(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.95));
-  } catch {
-    return null;
-  }
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  URL.revokeObjectURL(url);
 }
 
 async function copyText(text: string) {
@@ -234,28 +180,7 @@ function NewFbAuctionPageInner() {
     // came from a tracked set. Mirrors the logic in the auction manage page.
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
-      const bySet = new Map<string, Set<string>>();
-      for (const lot of generated.lots) {
-        const slug = lot.listing.source_set_slug;
-        const card = lot.listing.source_card_number;
-        if (!slug || !card) continue;
-        const set = bySet.get(slug) || new Set<string>();
-        set.add(card);
-        bySet.set(slug, set);
-      }
-      for (const [slug, cards] of bySet.entries()) {
-        // Singles & Items lines carry the item id as their "card number".
-        if (slug === ITEMS_SLUG) { await setItemsOwned(supabase, { userId: user.id, itemIds: [...cards], owned: false }); continue; }
-        const { data: setRow } = await supabase
-          .from('sets').select('rows').eq('user_id', user.id).eq('slug', slug).maybeSingle();
-        if (!setRow) continue;
-        const rows = Array.isArray(setRow.rows) ? setRow.rows as Record<string, unknown>[] : [];
-        const { nextRows, touched, ownedCount, ownedPct } = applyOwnedTransition(rows, { cardNumbers: cards }, false);
-        if (!touched) continue;
-        await supabase.from('sets').update({
-          rows: nextRows, owned_count: ownedCount, owned_pct: ownedPct, updated_at: Date.now(),
-        }).eq('user_id', user.id).eq('slug', slug);
-      }
+      await setListingsOwned(supabase, user.id, generated.lots.map(l => l.listing), false);
       // Lock the underlying listings now that the auction is live.
       const lotsForSync = generated.lots.map(l => ({ listing_id: l.listing.id, status: 'open' as const }));
       await syncAuctionListings(supabase, user.id, 'live', lotsForSync);
@@ -277,7 +202,7 @@ function NewFbAuctionPageInner() {
       // the picker. id is the unique final sort key so the paged windows are
       // disjoint — created_at alone isn't guaranteed unique across windows.
       const [loadedListings, templatesRes, groupsRes, bidderActivity] = await Promise.all([
-        fetchAll<Listing>((from, to) => supabase.from('listings').select('id, title, description, year, brand, card_number, player, condition_type, raw_grade, grading_company, grade, asking_price, photos, status, source_set_slug, source_card_number, listing_type, set_slug').eq('user_id', user.id).eq('status', 'active').order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to)),
+        fetchAll<Listing>((from, to) => supabase.from('listings').select('id, title, description, year, brand, card_number, player, condition_type, raw_grade, grading_company, grade, asking_price, photos, status, source_set_slug, source_card_number, source_row_id, listing_type, set_slug').eq('user_id', user.id).eq('status', 'active').order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to)),
         supabase.from('fb_auction_templates').select('*').eq('user_id', user.id).order('updated_at', { ascending: false }),
         supabase.from('fb_groups').select('id, name, url').eq('user_id', user.id).order('name'),
         loadBidderActivity(supabase, user.id),
@@ -541,6 +466,7 @@ function NewFbAuctionPageInner() {
                   className={type === 'multi' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
                   Multi-Card
                 </button>
+                <Link href="/fb-auctions/set-break" className="btn btn-outline btn-sm">Set Break</Link>
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>
                 {type === 'single'

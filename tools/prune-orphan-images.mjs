@@ -12,6 +12,7 @@
 //   - listings.photos[]           (every status, 'removed' included)
 //   - collection_items.image_1/image_2   (Singles & Items)
 //   - fb_claim_sale_lots.collage_url / back_collage_url
+//   - fb_auctions.highlight_url
 //   - user_profiles.avatar_url / cover_url / favorite_cards[]
 // A thumbnail (`*.thumb.jpg`) is referenced whenever its original is, since
 // the app derives the thumbnail URL from the original rather than storing it.
@@ -198,6 +199,7 @@ async function collectReferenced() {
   } catch (err) {
     console.warn(`  ! skipping fb_claim_sale_lots: ${err.message}`);
   }
+  await eachRow('fb_auctions', 'highlight_url', (auction) => add(auction.highlight_url));
 
   return referenced;
 }

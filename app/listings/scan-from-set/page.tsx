@@ -754,7 +754,13 @@ export default function ScanFromSetPage() {
             <div className="display" style={{ fontSize: 20, color: 'var(--plum)', marginBottom: 8 }}>Saved</div>
             <div style={{ fontSize: 13, color: 'var(--ink-soft)', marginBottom: 18 }}>{savedSummary}</div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-              <button onClick={startOver} className="btn btn-primary">Scan another set</button>
+              {canSell && currentSet && jobs && jobs.some(j => j.status === 'saved') && (
+                <Link className="btn btn-primary"
+                  href={`/fb-auctions/set-break?set=${encodeURIComponent(currentSet.slug)}&cards=${encodeURIComponent(jobs.filter(j => j.status === 'saved').map(j => j.cardNumber).join(','))}`}>
+                  Build set break →
+                </Link>
+              )}
+              <button onClick={startOver} className="btn btn-outline">Scan another set</button>
               {currentSet && (
                 <Link href={`/set/${currentSet.slug}`} className="btn btn-outline">View set →</Link>
               )}
