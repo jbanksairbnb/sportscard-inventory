@@ -61,8 +61,8 @@ export async function cardPhoto(photos: string[] | null | undefined, bgColor: st
   return buildSideBySide(photos[0], photos[1] || null, bgColor);
 }
 
-/** Browsers only accept PNG on the clipboard. Capped at Facebook's 2048px so it pastes quickly. */
-export async function toClipboardPng(blob: Blob): Promise<Blob> {
+/** Re-encode a picture at no more than Facebook's 2048px. */
+async function resized(blob: Blob, type: 'image/png' | 'image/jpeg'): Promise<Blob> {
   const url = URL.createObjectURL(blob);
   try {
     const img = await loadImage(url);
@@ -72,8 +72,12 @@ export async function toClipboardPng(blob: Blob): Promise<Blob> {
     canvas.height = Math.round(img.naturalHeight * scale);
     canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
     return await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Could not convert the photo.'))), 'image/png'));
+      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Could not convert the photo.'))), type, 0.88));
   } finally {
     URL.revokeObjectURL(url);
   }
 }
+
+/** Browsers only accept PNG on the clipboard. */
+export const toClipboardPng = (blob: Blob) => resized(blob, 'image/png');
+export const toPostJpeg = (blob: Blob) => resized(blob, 'image/jpeg');

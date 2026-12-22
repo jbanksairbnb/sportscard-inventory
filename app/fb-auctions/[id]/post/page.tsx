@@ -6,15 +6,15 @@ import { useParams, useRouter } from 'next/navigation';
 import AuctionHeader from '@/components/AuctionHeader';
 import SCLogo from '@/components/SCLogo';
 import { setListingsOwned, type ListingSource } from '@/lib/auctionInventory';
-import { cardPhoto, downloadBlob, toClipboardPng } from '@/lib/cardImages';
+import { cardPhoto, downloadBlob, toClipboardPng, toPostJpeg } from '@/lib/cardImages';
 import type { AuctionListing } from '@/lib/fbAuctionText';
 import { syncAuctionListings } from '@/lib/listingStatusSync';
 import { getSellerStatus } from '@/lib/sellerGuard';
-import { photoFileName, setBreakComment } from '@/lib/setBreak';
+import { photoFileName, postKit, setBreakComment } from '@/lib/setBreak';
 import { createClient } from '@/lib/supabase/client';
 
 type Listing = AuctionListing & ListingSource & { photos: string[] | null };
-type Lot = { id: string; lot_number: number; listing_id: string | null; starting_bid: number | null; current_bid: number | null; status: 'open' | 'sold' | 'no_sale' | 'paid'; posted_at: string | null; listing: Listing | null };
+type Lot = { id: string; lot_number: number; listing_id: string | null; starting_bid: number | null; current_bid: number | null; status: 'open' | 'sold' | 'no_sale' | 'paid'; posted_at: string | null; photo_url: string | null; listing: Listing | null };
 type Auction = {
   id: string; title: string; status: 'draft' | 'live' | 'ended' | 'settled'; kind: string | null;
   post_url: string | null; post_body: string | null; highlight_url: string | null;
@@ -49,7 +49,7 @@ export default function PostingPage() {
       const [aucRes, lotRes] = await Promise.all([
         supabase.from('fb_auctions').select('*, fb_groups(name, url), fb_auction_templates(lot_template)').eq('id', id).eq('user_id', user.id).maybeSingle(),
         supabase.from('fb_auction_lots')
-          .select('id, lot_number, listing_id, starting_bid, current_bid, status, posted_at, listing:listings(id, title, description, year, brand, card_number, player, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number, source_row_id)')
+          .select('id, lot_number, listing_id, starting_bid, current_bid, status, posted_at, photo_url, listing:listings(id, title, description, year, brand, card_number, player, photos, condition_type, raw_grade, grading_company, grade, source_set_slug, source_card_number, source_row_id)')
           .eq('auction_id', id).order('lot_number'),
       ]);
       const a = aucRes.data as Auction | null;
@@ -72,11 +72,48 @@ export default function PostingPage() {
   const photoOf = useCallback((lot: Lot): Promise<Blob | null> => {
     let p = photos.current.get(lot.id);
     if (!p) {
-      p = cardPhoto(lot.listing?.photos, window.localStorage.getItem('sc-collage-bg') || '#ffffff');
+      p = commentPhoto(lot);
       photos.current.set(lot.id, p);
     }
     return p;
   }, []);
+
+  // Give every card's picture a plain link, so an assistant can fetch them all
+  // without opening each card. Runs once in the background; picks up where it
+  // left off if the page is closed part-way.
+  const [linking, setLinking] = useState<{ done: number; total: number; failed: number } | null>(null);
+  const linkingStarted = useRef(false);
+  const unlinked = lots.filter(l => !l.photo_url && l.listing?.photos?.[0]);
+  async function makeLinks() {
+    const todo = unlinked;
+    if (todo.length === 0) return;
+    const supabase = createClient();
+    let done = 0, failed = 0;
+    setLinking({ done, total: todo.length, failed });
+    for (let i = 0; i < todo.length; i += PACK_AT_ONCE) {
+      await Promise.all(todo.slice(i, i + PACK_AT_ONCE).map(async l => {
+        try {
+          const made = await commentPhoto(l);
+          if (!made) throw new Error('no photo');
+          const path = `${userId}/auction-photos/${id}/${l.id}.jpg`;
+          const up = await supabase.storage.from('card-images').upload(path, await toPostJpeg(made), { upsert: true, contentType: 'image/jpeg' });
+          if (up.error) throw up.error;
+          const photo_url = supabase.storage.from('card-images').getPublicUrl(path).data.publicUrl;
+          const { error: err } = await supabase.from('fb_auction_lots').update({ photo_url }).eq('id', l.id);
+          if (err) throw err;
+          setLots(ls => ls.map(x => (x.id === l.id ? { ...x, photo_url } : x)));
+          done++;
+        } catch { failed++; }
+        setLinking({ done, total: todo.length, failed });
+      }));
+    }
+  }
+  useEffect(() => {
+    if (!userId || lots.length === 0 || linkingStarted.current) return;
+    linkingStarted.current = true;
+    makeLinks();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, lots.length]);
 
   const lot: Lot | undefined = lots[at];
   const following = lots[at + 1];
@@ -101,11 +138,16 @@ export default function PostingPage() {
 
   const commentFor = (l: Lot) => (l.listing ? setBreakComment(auction.fb_auction_templates?.lot_template, l.listing, l.lot_number, l.starting_bid) : '');
   const posted = lots.filter(l => l.posted_at).length;
+  const missingLinks = unlinked.length;
+  const kit = postKit({
+    postBody, highlightUrl: auction.highlight_url,
+    comments: lots.map(l => ({ lotNumber: l.lot_number, text: commentFor(l), photoUrl: l.photo_url })),
+  });
   const hasPhoto = at === MAIN ? !!auction.highlight_url : !!lot?.listing?.photos?.[0];
 
-  async function copyText(text: string) {
+  async function copyText(text: string, what = 'text') {
     setError('');
-    try { await navigator.clipboard.writeText(text); setCopied('text'); }
+    try { await navigator.clipboard.writeText(text); setCopied(what); }
     catch { setError('The browser blocked copying. Select the text and copy it instead.'); }
   }
 
@@ -168,9 +210,8 @@ export default function PostingPage() {
     const { error: err } = await createClient().from('fb_auction_lots').update({ posted_at }).eq('id', l.id);
     setBusy('');
     if (err) { setError(`Could not save your place: ${err.message}`); return; }
-    const next = lots.map(x => (x.id === l.id ? { ...x, posted_at } : x));
-    setLots(next);
-    if (on) setAt(nextUnposted(next, at + 1));
+    setLots(ls => ls.map(x => (x.id === l.id ? { ...x, posted_at } : x)));
+    if (on) setAt(nextUnposted(lots.map(x => (x.id === l.id ? { ...x, posted_at } : x)), at + 1));
   }
 
   async function downloadAll() {
@@ -185,11 +226,10 @@ export default function PostingPage() {
         const r = await fetch(auction!.highlight_url).catch(() => null);
         if (r?.ok) zip.file('000-highlight.jpg', await r.blob());
       }
-      const bg = window.localStorage.getItem('sc-collage-bg') || '#ffffff';
       for (let i = 0; i < lots.length; i += PACK_AT_ONCE) {
         setBusy(`Packing ${Math.min(i + PACK_AT_ONCE, lots.length)} of ${lots.length}…`);
         await Promise.all(lots.slice(i, i + PACK_AT_ONCE).map(async l => {
-          const blob = await cardPhoto(l.listing?.photos, bg);
+          const blob = await commentPhoto(l);
           if (blob && l.listing) zip.file(photoFileName(l.lot_number, l.listing), blob);
           else failed.push(l.lot_number);
         }));
@@ -226,7 +266,7 @@ export default function PostingPage() {
           </div>
           {fbLink && <a href={fbLink} target="_blank" rel="noopener noreferrer" className="btn btn-outline btn-sm">Open Facebook ↗</a>}
           <button type="button" onClick={downloadAll} disabled={!!busy} className="btn btn-outline btn-sm">
-            {busy.startsWith('Packing') ? busy : 'Download everything'}
+            {busy.startsWith('Packing') ? busy : 'Download all photos (zip)'}
           </button>
         </div>
 
@@ -265,8 +305,8 @@ export default function PostingPage() {
         {lot && (
           <section className="panel-bordered" data-lot={lot.lot_number} style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ height: 420, display: 'grid', placeItems: 'center', background: 'var(--paper)', border: '1.5px solid var(--rule)', borderRadius: 6 }}>
-              {preview
-                ? <img src={preview} alt={`Lot ${lot.lot_number}`} style={{ maxWidth: '100%', maxHeight: 416, objectFit: 'contain' }} />
+              {lot.photo_url || preview
+                ? <img src={lot.photo_url || preview!} alt={`Lot ${lot.lot_number}`} style={{ maxWidth: '100%', maxHeight: 416, objectFit: 'contain' }} />
                 : <span style={{ color: 'var(--ink-mute)', fontSize: 13 }}>{hasPhoto ? 'Loading photo…' : 'This card has no photo.'}</span>}
             </div>
             <div data-comment style={{ fontSize: 18, fontWeight: 700, color: 'var(--plum)', userSelect: 'all' }}>{commentFor(lot) || 'The listing for this card is gone.'}</div>
@@ -294,9 +334,42 @@ export default function PostingPage() {
             <Jump key={l.id} on={i === at} done={!!l.posted_at} onClick={() => setAt(i)}>{l.lot_number}</Jump>
           ))}
         </nav>
+
+        <section className="panel-bordered" style={{ padding: '16px 20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 240 }}>
+              <div className="display" style={{ fontSize: 16, color: 'var(--plum)' }}>Post kit</div>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>
+                {linking && linking.done + linking.failed < linking.total
+                  ? `Preparing photo links: ${linking.done} of ${linking.total}. Keep this page open.`
+                  : missingLinks > 0
+                    ? `${missingLinks} photo link${missingLinks === 1 ? '' : 's'} could not be made.`
+                    : 'Ready. Every text and photo link in order, for Muse or another assistant.'}
+              </div>
+            </div>
+            {linking && linking.failed > 0 && linking.done + linking.failed === linking.total && missingLinks > 0 && (
+              <button type="button" onClick={makeLinks} className="btn btn-outline btn-sm">Try again</button>
+            )}
+            <button type="button" disabled={missingLinks > 0} className="btn btn-primary btn-sm"
+              onClick={() => copyText(kit, 'kit')}>{copied === 'kit' ? '✓ Kit copied' : 'Copy post kit'}</button>
+          </div>
+          <details style={{ marginTop: 10 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 700, color: 'var(--teal)' }}>Show post kit</summary>
+            <pre data-kit style={{ marginTop: 8, padding: 12, maxHeight: 420, overflow: 'auto', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'var(--paper)', border: '1px solid var(--rule)', borderRadius: 6 }}>{kit}</pre>
+          </details>
+        </section>
       </div>
     </div>
   );
+}
+
+// A stored picture if there is one, otherwise made fresh from the card's scans.
+async function commentPhoto(lot: Lot): Promise<Blob | null> {
+  if (lot.photo_url) {
+    const r = await fetch(lot.photo_url).catch(() => null);
+    if (r?.ok) return r.blob();
+  }
+  return cardPhoto(lot.listing?.photos, window.localStorage.getItem('sc-collage-bg') || '#ffffff');
 }
 
 // First unposted card from `from` on, wrapping round to any skipped earlier.
