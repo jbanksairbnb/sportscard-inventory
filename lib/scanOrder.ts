@@ -68,6 +68,15 @@ export function selectByNumbers(rows: SetRow[], include: string, exclude: string
   return { indexes, notFound: [...notFound, ...unreadable] };
 }
 
+// Cards the user typed that the built stack leaves out. Images are matched to
+// the stack by position, so one card left out moves every later scan onto the
+// wrong card.
+export function declaredGap(rows: SetRow[], include: string, exclude: string, stack: number[]): number[] {
+  if (!include.trim()) return [];
+  const inStack = new Set(stack.map(i => key(rows[i]?.['Card #'])));
+  return selectByNumbers(rows, include, exclude).indexes.filter(i => !inStack.has(key(rows[i]['Card #'])));
+}
+
 export type ScanMode = 'interleaved' | 'fronts-then-backs';
 
 // frontPos / backPos are positions in the scan sequence. A null side with a

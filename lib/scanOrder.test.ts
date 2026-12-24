@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  selectByNumbers, pairScans, removePair, swapPair, markBackMissing, matchProblem,
+  selectByNumbers, declaredGap, pairScans, removePair, swapPair, markBackMissing, matchProblem,
   gradeToApply, applyScanToRow, findRow, buildScanDraft,
 } from './scanOrder.ts';
 
@@ -48,6 +48,29 @@ test('one row per number, preferring the main copy without photos', () => {
   assert.deepEqual(selectByNumbers(rows, '1', '').indexes, [2]);
   assert.deepEqual(selectByNumbers(rows.slice(0, 2), '1', '').indexes, [1]);
   assert.deepEqual(selectByNumbers(rows.slice(0, 1), '1', '').indexes, [0]);
+});
+
+test('a typed stack keeps cards that already have photos', () => {
+  const rows = rowsFor(...Array.from({ length: 30 }, (_, i) => String(i + 1))) as Record<string, unknown>[];
+  rows[0]['Image 1'] = 'groat';
+  const { indexes } = selectByNumbers(rows, '1-27', '2, 10');
+  assert.equal(indexes.length, 25);
+  assert.equal(indexes[0], 0);
+  assert.deepEqual(declaredGap(rows, '1-27', '2, 10', indexes), []);
+});
+
+test('names typed cards that are missing from the stack', () => {
+  const rows = rowsFor('1', '2', '3', '4');
+  assert.deepEqual(declaredGap(rows, '1-4', '2', [2, 3]), [0]);
+  assert.deepEqual(declaredGap(rows, '1-4', '1, 2', [2, 3]), []);
+  assert.deepEqual(declaredGap(rows, '', '', [2]), []);
+  // Cards added by hand, and numbers not on the checklist, are not gaps.
+  assert.deepEqual(declaredGap(rows, '1, 99', '', [0, 3]), []);
+});
+
+test('another copy of a typed card counts as that card', () => {
+  const rows = [{ 'Card #': '1a' }, { 'Card #': '1A', 'Image 1': 'x' }];
+  assert.deepEqual(declaredGap(rows, '1a', '', [1]), []);
 });
 
 const show = (seq: (string | null)[], mode: 'interleaved' | 'fronts-then-backs') =>

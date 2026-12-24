@@ -15,7 +15,7 @@ import { cropScanPadding } from '@/lib/scanAutoCrop';
 import { RAW_GRADES } from '@/lib/listingTitle';
 import { computeSetCompletion } from '@/lib/setSlots';
 import {
-  selectByNumbers, pairScans, removePair, swapPair, markBackMissing, matchProblem, gradeToApply, buildScanDraft,
+  selectByNumbers, declaredGap, pairScans, removePair, swapPair, markBackMissing, matchProblem, gradeToApply, buildScanDraft,
   type ScanMode, type ScanPair,
 } from '@/lib/scanOrder';
 import { saveScans, type ScanIO, type ScanJob } from '@/lib/scanSave';
@@ -42,6 +42,10 @@ function rowLabel(r: CardRow): string {
   const num = r['Card #'];
   const player = r['Player'];
   return [num ? `#${num}` : '', player || ''].filter(Boolean).join(' ').trim() || '(unnamed card)';
+}
+
+function shortList(items: string[]): string {
+  return items.slice(0, 30).join(', ') + (items.length > 30 ? ` and ${items.length - 30} more` : '');
 }
 
 function rowHasImages(r: CardRow): boolean {
@@ -169,13 +173,21 @@ export default function ScanFromSetPage() {
     setNotFound(r.notFound);
   }
 
+  // Take the left-out cards off the typed stack, so it matches what was picked.
+  function exceptGap() {
+    if (!currentSet) return;
+    const numbers = gap.map(i => String(currentSet.rows[i]['Card #'] ?? ''));
+    setExceptText(prev => [prev.trim().replace(/,$/, ''), ...numbers].filter(Boolean).join(', '));
+  }
+
   function clearScans() {
     releasePreviews();
     setFiles([]); setSeq([]); setSkipped(new Set()); setIgnoredFiles(0); setJobs(null); setError('');
   }
 
   function startScanning() {
-    if (selectedOrder.length === 0) return;
+    if (!currentSet || selectedOrder.length === 0 || gap.length > 0) return;
+    setNotFound(selectByNumbers(currentSet.rows, numbersText, exceptText).notFound);
     clearScans();
     setGradeOverrides({});
     setDrafts(new Set());
@@ -184,7 +196,15 @@ export default function ScanFromSetPage() {
 
   const cards = useMemo(() => selectedOrder.filter(i => !skipped.has(i)), [selectedOrder, skipped]);
   const pairs = useMemo(() => pairScans(seq, scanMode), [seq, scanMode]);
-  const problem = matchProblem(cards.length, pairs);
+  const gap = useMemo(
+    () => (currentSet ? declaredGap(currentSet.rows, numbersText, exceptText, selectedOrder) : []),
+    [currentSet, numbersText, exceptText, selectedOrder]);
+  const gapNumbers = gap.map(i => `#${String(currentSet?.rows[i]['Card #'] ?? '')}`);
+  const problem = gap.length > 0
+    ? `In your typed stack but left out: ${shortList(gapNumbers)}. Go back and fix the stack.`
+    : matchProblem(cards.length, pairs);
+  const imageCount = seq.filter(Boolean).length;
+  const skippedNumbers = selectedOrder.filter(i => skipped.has(i)).map(i => `#${String(currentSet?.rows[i]['Card #'] ?? '')}`);
   const locked = jobs !== null; // part of the batch may already be saved, so matches can't move
 
   function loadFiles(picked: File[]) {
@@ -341,6 +361,13 @@ export default function ScanFromSetPage() {
     .filter(({ row }) => !ownedOnly || String(row['Owned'] || '').toLowerCase() === 'yes')
     .filter(({ row }) => !hideOwnedWithImages || !rowHasImages(row));
 
+  // Say why a typed card isn't in the stack when the list filters explain it.
+  const gapHasImages = hideOwnedWithImages && gap.length > 0 && gap.every(i => rowHasImages(currentSet!.rows[i]));
+  const one = gap.length === 1;
+  const gapMessage = `${one ? 'Card' : 'Cards'} ${shortList(gapNumbers)} ${one ? 'is' : 'are'} in the numbers you typed but not in the scan order`
+    + `${gapHasImages ? `, because ${one ? 'it already has' : 'they already have'} images and the list below hides ${one ? 'it' : 'them'}` : ''}. `
+    + `Your remaining scans would shift by ${one ? 'one card' : `${gap.length} cards`}.`;
+
   return (
     <div style={{ minHeight: '100vh' }}>
       <header style={{
@@ -448,7 +475,18 @@ export default function ScanFromSetPage() {
               </form>
               {notFound.length > 0 && (
                 <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--rust)', fontWeight: 600 }}>
-                  Not on this checklist: {notFound.slice(0, 30).join(', ')}{notFound.length > 30 ? ` and ${notFound.length - 30} more` : ''}
+                  Not on this checklist: {shortList(notFound)}
+                </div>
+              )}
+              {selectedOrder.length > 0 && gap.length > 0 && (
+                <div role="alert" style={{ marginTop: 12, padding: '10px 14px', background: 'rgba(197,74,44,0.1)', border: '1.5px solid var(--rust)', borderRadius: 8, fontSize: 13, color: 'var(--rust)', fontWeight: 600 }}>
+                  {gapMessage}
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                    <button type="button" onClick={pickByNumbers} className="btn btn-primary btn-sm">Use exactly the cards I typed</button>
+                    <button type="button" onClick={exceptGap} className="btn btn-outline btn-sm">
+                      {gap.length === 1 ? 'It isn\u2019t in my stack' : 'They aren\u2019t in my stack'}
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
@@ -482,6 +520,9 @@ export default function ScanFromSetPage() {
                     <input type="checkbox" checked={hideOwnedWithImages} onChange={e => setHideOwnedWithImages(e.target.checked)} />
                     Hide cards that already have images
                   </label>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-mute)', marginBottom: 8 }}>
+                  These filters only change this list. “Use these cards” above ignores them.
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 540, overflowY: 'auto', border: '1px solid var(--rule)', borderRadius: 6 }}>
                   {visibleRows.length === 0 ? (
@@ -543,7 +584,7 @@ export default function ScanFromSetPage() {
                     })}
                   </div>
                 )}
-                <button onClick={startScanning} disabled={selectedOrder.length === 0}
+                <button onClick={startScanning} disabled={selectedOrder.length === 0 || gap.length > 0}
                   className="btn btn-primary" style={{ width: '100%', marginTop: 12 }}>
                   Start Scanning ({selectedOrder.length} card{selectedOrder.length === 1 ? '' : 's'}) →
                 </button>
@@ -639,6 +680,13 @@ export default function ScanFromSetPage() {
                     {jobs
                       ? `${jobs.filter(j => j.status === 'saved').length} of ${jobs.length} saved${jobs.some(j => j.status === 'failed') ? ` · ${jobs.filter(j => j.status === 'failed').length} failed` : ''}`
                       : problem ? `⚠ ${problem}` : `✓ ${cards.length} cards and scans match`}
+                    {!jobs && (
+                      <div style={{ color: 'var(--ink-soft)', marginTop: 3 }}>
+                        Stack: {cards.length} card{cards.length === 1 ? '' : 's'} · Images: {imageCount} of {cards.length * 2}
+                        {skippedNumbers.length > 0 && ` · No scan: ${shortList(skippedNumbers)}`}
+                        {notFound.length > 0 && ` · Not on this checklist: ${shortList(notFound)}`}
+                      </div>
+                    )}
                     {!jobs && ignoredFiles > 0 && ` · ${ignoredFiles} file${ignoredFiles === 1 ? '' : 's'} ignored (not JPG or PNG)`}
                   </div>
                   <div style={{ flex: 1 }} />
