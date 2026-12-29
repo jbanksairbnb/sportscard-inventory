@@ -15,7 +15,7 @@ import { cropScanPadding } from '@/lib/scanAutoCrop';
 import { RAW_GRADES } from '@/lib/listingTitle';
 import { computeSetCompletion } from '@/lib/setSlots';
 import {
-  selectByNumbers, declaredGap, pairScans, removePair, swapPair, markBackMissing, matchProblem, gradeToApply, buildScanDraft,
+  isGraded, selectByNumbers, declaredGap, pairScans, removePair, swapPair, markBackMissing, matchProblem, gradeToApply, buildScanDraft,
   type ScanMode, type ScanPair,
 } from '@/lib/scanOrder';
 import { saveScans, type ScanIO, type ScanJob } from '@/lib/scanSave';
@@ -70,6 +70,7 @@ export default function ScanFromSetPage() {
   const [pickQuery, setPickQuery] = useState('');
   const [hideOwnedWithImages, setHideOwnedWithImages] = useState(true);
   const [ownedOnly, setOwnedOnly] = useState(true);
+  const [hideGraded, setHideGraded] = useState(true); // slabs are scanned separately from the raw stack
   const [selectedOrder, setSelectedOrder] = useState<number[]>([]); // origIndex order
   const [numbersText, setNumbersText] = useState('');
   const [exceptText, setExceptText] = useState('');
@@ -166,9 +167,14 @@ export default function ScanFromSetPage() {
     setSelectedOrder(prev => prev.filter((_, i) => i !== idx));
   }
 
+  function changeHideGraded(on: boolean) {
+    setHideGraded(on);
+    if (on && currentSet) setSelectedOrder(prev => prev.filter(i => !isGraded(currentSet.rows[i])));
+  }
+
   function pickByNumbers() {
     if (!currentSet) return;
-    const r = selectByNumbers(currentSet.rows, numbersText, exceptText);
+    const r = selectByNumbers(currentSet.rows, numbersText, exceptText, hideGraded);
     setSelectedOrder(r.indexes);
     setNotFound(r.notFound);
   }
@@ -197,8 +203,11 @@ export default function ScanFromSetPage() {
   const cards = useMemo(() => selectedOrder.filter(i => !skipped.has(i)), [selectedOrder, skipped]);
   const pairs = useMemo(() => pairScans(seq, scanMode), [seq, scanMode]);
   const gap = useMemo(
-    () => (currentSet ? declaredGap(currentSet.rows, numbersText, exceptText, selectedOrder) : []),
-    [currentSet, numbersText, exceptText, selectedOrder]);
+    () => (currentSet ? declaredGap(currentSet.rows, numbersText, exceptText, selectedOrder, hideGraded) : []),
+    [currentSet, numbersText, exceptText, selectedOrder, hideGraded]);
+  const gradedLeftOut = useMemo(
+    () => (currentSet && hideGraded ? selectByNumbers(currentSet.rows, numbersText, exceptText, true).graded : []),
+    [currentSet, numbersText, exceptText, hideGraded]);
   const gapNumbers = gap.map(i => `#${String(currentSet?.rows[i]['Card #'] ?? '')}`);
   const problem = gap.length > 0
     ? `In your typed stack but left out: ${shortList(gapNumbers)}. Go back and fix the stack.`
@@ -359,7 +368,8 @@ export default function ScanFromSetPage() {
   const visibleRows = (currentSet?.rows || [])
     .map((r, origIndex) => ({ row: r, origIndex }))
     .filter(({ row }) => !ownedOnly || String(row['Owned'] || '').toLowerCase() === 'yes')
-    .filter(({ row }) => !hideOwnedWithImages || !rowHasImages(row));
+    .filter(({ row }) => !hideOwnedWithImages || !rowHasImages(row))
+    .filter(({ row }) => !hideGraded || !isGraded(row));
 
   // Say why a typed card isn't in the stack when the list filters explain it.
   const gapHasImages = hideOwnedWithImages && gap.length > 0 && gap.every(i => rowHasImages(currentSet!.rows[i]));
@@ -478,6 +488,12 @@ export default function ScanFromSetPage() {
                   Not on this checklist: {shortList(notFound)}
                 </div>
               )}
+              {gradedLeftOut.length > 0 && (
+                <div role="status" style={{ marginTop: 10, fontSize: 12.5, color: 'var(--ink-soft)', fontWeight: 600 }}>
+                  Left out {gradedLeftOut.length} graded card{gradedLeftOut.length === 1 ? '' : 's'}: {shortList(gradedLeftOut.map(i => `#${String(currentSet.rows[i]['Card #'] ?? '')}`))}.
+                  Uncheck <strong>Hide graded cards</strong> to include {gradedLeftOut.length === 1 ? 'it' : 'them'}.
+                </div>
+              )}
               {selectedOrder.length > 0 && gap.length > 0 && (
                 <div role="alert" style={{ marginTop: 12, padding: '10px 14px', background: 'rgba(197,74,44,0.1)', border: '1.5px solid var(--rust)', borderRadius: 8, fontSize: 13, color: 'var(--rust)', fontWeight: 600 }}>
                   {gapMessage}
@@ -520,14 +536,18 @@ export default function ScanFromSetPage() {
                     <input type="checkbox" checked={hideOwnedWithImages} onChange={e => setHideOwnedWithImages(e.target.checked)} />
                     Hide cards that already have images
                   </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--ink-soft)', fontWeight: 600, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={hideGraded} onChange={e => changeHideGraded(e.target.checked)} />
+                    Hide graded cards
+                  </label>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-mute)', marginBottom: 8 }}>
-                  These filters only change this list. “Use these cards” above ignores them.
+                  “Hide graded cards” also applies to the card numbers above. The other two only change this list.
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 540, overflowY: 'auto', border: '1px solid var(--rule)', borderRadius: 6 }}>
                   {visibleRows.length === 0 ? (
                     <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-mute)', fontSize: 13 }}>
-                      No cards match the current filters. Uncheck <strong>Owned only</strong> or <strong>Hide cards that already have images</strong> to include more.
+                      No cards match the current filters. Uncheck <strong>Owned only</strong>, <strong>Hide cards that already have images</strong> or <strong>Hide graded cards</strong> to include more.
                     </div>
                   ) : visibleRows.map(({ row, origIndex }) => {
                     const orderIdx = selectedOrder.indexOf(origIndex);
@@ -723,7 +743,7 @@ export default function ScanFromSetPage() {
                     const i = cards.indexOf(origIndex);
                     const pair = pairs[i];
                     const job = jobs?.[i];
-                    const slabbed = !!String(row['Grading Company'] || '').trim();
+                    const slabbed = isGraded(row);
                     const newGrade = gradeToApply(row, { batch: batchGrade, override: gradeOverrides[origIndex] || '', replace: replaceGrades });
                     return (
                       <div key={origIndex} data-card={String(row['Card #'] ?? '')} className="panel-bordered"

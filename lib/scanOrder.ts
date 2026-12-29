@@ -46,7 +46,11 @@ export function expandCardNumbers(isCard: (key: string) => boolean, include: str
   };
 }
 
-export function selectByNumbers(rows: SetRow[], include: string, exclude: string): { indexes: number[]; notFound: string[] } {
+export const isGraded = (row: SetRow): boolean => !!str(row['Grading Company']);
+
+// With `hideGraded`, slabs stay out of the stack: a number uses its raw copy, or
+// is reported in `graded` when it has none.
+export function selectByNumbers(rows: SetRow[], include: string, exclude: string, hideGraded = false): { indexes: number[]; notFound: string[]; graded: number[] } {
   const known = new Map<string, number[]>();
   rows.forEach((r, i) => {
     const k = key(r['Card #']);
@@ -55,9 +59,12 @@ export function selectByNumbers(rows: SetRow[], include: string, exclude: string
   const { numbers, unreadable } = expandCardNumbers(k => known.has(k), include, exclude);
   const indexes: number[] = [];
   const notFound: string[] = [];
+  const graded: number[] = [];
   for (const n of numbers) {
-    const copies = known.get(n);
-    if (!copies) { notFound.push(n); continue; }
+    const all = known.get(n);
+    if (!all) { notFound.push(n); continue; }
+    const copies = hideGraded ? all.filter(i => !isGraded(rows[i])) : all;
+    if (copies.length === 0) { graded.push(all[0]); continue; }
     const main = copies.filter(i => !isExtraCopy(rows[i]));
     indexes.push(main.find(i => !str(rows[i]['Image 1']) && !str(rows[i]['Image 2'])) ?? main[0] ?? copies[0]);
   }
@@ -65,16 +72,16 @@ export function selectByNumbers(rows: SetRow[], include: string, exclude: string
   // set's rows but in their numbered place in the physical stack.
   indexes.sort((a, b) =>
     str(rows[a]['Card #']).localeCompare(str(rows[b]['Card #']), undefined, { numeric: true }) || a - b);
-  return { indexes, notFound: [...notFound, ...unreadable] };
+  return { indexes, notFound: [...notFound, ...unreadable], graded };
 }
 
 // Cards the user typed that the built stack leaves out. Images are matched to
 // the stack by position, so one card left out moves every later scan onto the
 // wrong card.
-export function declaredGap(rows: SetRow[], include: string, exclude: string, stack: number[]): number[] {
+export function declaredGap(rows: SetRow[], include: string, exclude: string, stack: number[], hideGraded = false): number[] {
   if (!include.trim()) return [];
   const inStack = new Set(stack.map(i => key(rows[i]?.['Card #'])));
-  return selectByNumbers(rows, include, exclude).indexes.filter(i => !inStack.has(key(rows[i]['Card #'])));
+  return selectByNumbers(rows, include, exclude, hideGraded).indexes.filter(i => !inStack.has(key(rows[i]['Card #'])));
 }
 
 export type ScanMode = 'interleaved' | 'fronts-then-backs';
@@ -127,7 +134,7 @@ export function matchProblem(cardCount: number, pairs: ScanPair<unknown>[]): str
 
 // The raw grade to write, or null to leave the card's grade alone.
 export function gradeToApply(row: SetRow, g: { batch: string; override: string; replace: boolean }): string | null {
-  if (str(row['Grading Company'])) return null;
+  if (isGraded(row)) return null;
   if (g.override) return g.override;
   if (str(row['Raw Grade']) && !g.replace) return null;
   return g.batch || null;

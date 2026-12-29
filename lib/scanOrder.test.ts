@@ -73,6 +73,22 @@ test('another copy of a typed card counts as that card', () => {
   assert.deepEqual(declaredGap(rows, '1a', '', [1]), []);
 });
 
+test('hiding graded cards leaves slabs out of a typed stack without a gap', () => {
+  const rows = [{ 'Card #': '1' }, { 'Card #': '2', 'Grading Company': 'PSA' }, { 'Card #': '3', 'Grading Company': ' ' }];
+  const r = selectByNumbers(rows, '1-4', '', true);
+  assert.deepEqual(r, { indexes: [0, 2], notFound: ['4'], graded: [1] });
+  assert.deepEqual(declaredGap(rows, '1-3', '', r.indexes, true), []);
+  assert.deepEqual(declaredGap(rows, '1-3', '', r.indexes), [1]);
+  assert.deepEqual(selectByNumbers(rows, '1-3', ''), { indexes: [0, 1, 2], notFound: [], graded: [] });
+  assert.deepEqual(selectByNumbers(rows, '1-3', '2', true).graded, []);
+});
+
+test('hiding graded cards uses the raw copy of a number', () => {
+  const rows = [{ 'Card #': '1', 'Grading Company': 'PSA' }, { 'Card #': '1', 'Extra Copy': 'Yes' }];
+  assert.deepEqual(selectByNumbers(rows, '1', '', true), { indexes: [1], notFound: [], graded: [] });
+  assert.deepEqual(selectByNumbers(rows, '1', '').indexes, [0]);
+});
+
 const show = (seq: (string | null)[], mode: 'interleaved' | 'fronts-then-backs') =>
   pairScans(seq, mode).map(p => `${p.front ?? '-'}/${p.back ?? '-'}`);
 
